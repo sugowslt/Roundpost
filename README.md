@@ -1,12 +1,12 @@
-# HookRelay
+# Roundpost
 
-[![CI](https://github.com/sugowslt/Kotlin_Webhook_Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/sugowslt/Kotlin_Webhook_Platform/actions/workflows/ci.yml)
+[![CI](https://github.com/sugowslt/Roundpost/actions/workflows/ci.yml/badge.svg)](https://github.com/sugowslt/Roundpost/actions/workflows/ci.yml)
 
 웹훅 접수와 전송을 분리하고, 느린 수신처나 워커 중단이 다른 전달까지 막지 않도록 설계한 Kotlin·Spring Boot 프로젝트입니다.
 
 [동작 흐름](#동작-흐름) · [로컬 시연](#로컬-시연) · [API 예시](#api-예시) · [수신처 격리 실험](docs/recipient-isolation.md)
 
-| 상황 | HookRelay의 동작 |
+| 상황 | Roundpost의 동작 |
 | --- | --- |
 | 같은 이벤트가 다시 들어옴 | `Idempotency-Key`를 확인하고 전달 작업을 중복 생성하지 않습니다. |
 | 수신처가 늦거나 일시적으로 실패함 | 준비된 구독을 순회하고, 재시도 가능한 실패는 다음 시도로 예약합니다. |
@@ -120,10 +120,12 @@ Redis와 Kafka는 첫 구현에 넣지 않습니다. PostgreSQL만으로 작업 
 
 ## 운영 지표
 
-- `hookrelay.delivery.claimed`: Worker가 선점한 전달 작업 수
-- `hookrelay.delivery.claim`: 선점 SQL 실행 횟수와 소요 시간
-- `hookrelay.delivery.queue.depth`: 현재 작업 대기열 수
-- `hookrelay.delivery.processing`: 결과별 처리 횟수와 소요 시간
+지표 이름의 `*`는 애플리케이션 접두사를 뜻합니다.
+
+- `*.delivery.claimed`: Worker가 선점한 전달 작업 수
+- `*.delivery.claim`: 선점 SQL 실행 횟수와 소요 시간
+- `*.delivery.queue.depth`: 현재 작업 대기열 수
+- `*.delivery.processing`: 결과별 처리 횟수와 소요 시간
 
 작업 대기열은 `claimable`, `scheduled`, `leased`, `stalled` 네 상태로 나눕니다. `claimable`에는 바로 선점할 수 있는 작업과 lease가 만료된 작업이 포함됩니다. `stalled`는 `PROCESSING` 상태인데 lease가 없는 비정상 작업입니다. 5초마다 PostgreSQL을 한 번 조회해 Gauge를 갱신하므로 Prometheus scrape 요청이 DB 쿼리를 직접 실행하지 않습니다.
 
@@ -131,7 +133,7 @@ Worker가 전달 요청을 처리하는 동안 Gauge 갱신이 밀리지 않도�
 
 여러 애플리케이션 인스턴스가 같은 DB를 보면 각 인스턴스가 전역 작업 수를 동일하게 노출할 수 있습니다. Grafana의 작업 대기열 그래프는 인스턴스별 값을 더하지 않고 상태별 최댓값을 사용합니다. 처리 결과는 `succeeded`, `retry_scheduled`, `failed`, `dead_letter`, `lease_lost`, `processing_error`로 구분하며 전달 ID, 구독 ID, endpoint URL처럼 계속 늘어날 수 있는 값은 태그에서 제외했습니다.
 
-지표는 `/actuator/metrics`에서 확인할 수 있고 Prometheus scrape 형식은 `/actuator/prometheus`에서 제공합니다. 로컬 Docker Compose 환경에서는 Prometheus가 5초마다 수집하며 Grafana의 `Hook Relay Overview` 대시보드에서 작업 대기열, 선점 시간, 전달 결과를 확인할 수 있습니다.
+지표는 `/actuator/metrics`에서 확인할 수 있고 Prometheus scrape 형식은 `/actuator/prometheus`에서 제공합니다. 로컬 Docker Compose 환경에서는 Prometheus가 5초마다 수집하며 Grafana의 `웹훅 전송 현황` 대시보드에서 작업 대기열, 선점 시간, 전달 결과를 확인할 수 있습니다.
 
 ## 로컬 시연
 
@@ -141,7 +143,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 .\demo\run-demo.ps1
 ```
 
-스크립트는 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/d/hook-relay-overview](http://127.0.0.1:3000/d/hook-relay-overview)에서 볼 수 있습니다.
+스크립트는 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/](http://127.0.0.1:3000/)에서 볼 수 있습니다.
 
 실패한 전달의 수동 재전송은 별도 스크립트로 확인합니다. 첫 요청을 `400`으로 실패시킨 뒤 재전송 API를 호출하고, 두 번째 요청이 `204`로 끝나는지와 시도 이력 `FAILED,SUCCEEDED`를 검사합니다.
 
@@ -149,7 +151,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 .\demo\run-redelivery-demo.ps1
 ```
 
-스크립트의 기본 운영자 토큰은 Compose 전용 공개 시연값입니다. 다른 값을 시험하려면 Compose의 `HOOK_RELAY_OPERATOR_TOKEN`과 스크립트의 `-OperatorToken` 인자를 같은 32자 이상 값으로 바꿉니다.
+스크립트의 기본 운영자 토큰은 Compose 전용 공개 시연값입니다. 다른 값을 시험하려면 Compose의 운영자 토큰과 스크립트의 `-OperatorToken` 인자를 같은 32자 이상 값으로 바꿉니다.
 
 Worker 강제 종료 후 복구는 아래 스크립트로 확인합니다. 첫 요청을 수신기가 보류한 상태에서 애플리케이션만 `SIGKILL`로 종료하고, 재기동한 Worker가 lease 만료 후 같은 전달 ID를 다시 보내는지 검사합니다.
 
@@ -208,22 +210,24 @@ curl -X POST http://localhost:8080/api/v1/events/order.created \
 
 운영자는 상태별 전달 목록에서 전달 ID를 찾고 상세 응답에서 시도 이력을 확인할 수 있습니다. 목록은 기본 30건, 최대 100건이며 응답의 `nextCursor`로 다음 페이지를 조회합니다.
 
+아래 예시의 `OPERATOR_TOKEN`은 서버에 설정한 운영자 토큰을 담은 셸 변수입니다.
+
 ```bash
 curl "http://localhost:8080/api/v1/deliveries?status=DEAD_LETTER&limit=30" \
-  -H "Authorization: Bearer $HOOK_RELAY_OPERATOR_TOKEN"
+  -H "Authorization: Bearer $OPERATOR_TOKEN"
 
 curl http://localhost:8080/api/v1/deliveries/{deliveryId} \
-  -H "Authorization: Bearer $HOOK_RELAY_OPERATOR_TOKEN"
+  -H "Authorization: Bearer $OPERATOR_TOKEN"
 ```
 
 실패가 확정된 전달은 전달 ID로 다시 요청할 수 있습니다. 접수된 작업은 `202 Accepted`와 `PENDING` 상태를 반환하고 Worker가 비동기로 처리합니다. 이미 대기·처리 중이거나 성공한 전달은 `409 Conflict`, 없는 전달은 `404 Not Found`로 응답합니다.
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/deliveries/{deliveryId}/redeliveries \
-  -H "Authorization: Bearer $HOOK_RELAY_OPERATOR_TOKEN"
+  -H "Authorization: Bearer $OPERATOR_TOKEN"
 ```
 
-토큰 누락, 잘못된 형식, 불일치는 모두 `401 Unauthorized`로 응답합니다. 기본 설정에는 토큰값이 없으며 `HOOK_RELAY_OPERATOR_TOKEN`이 32자보다 짧으면 애플리케이션이 시작되지 않습니다. Compose에 적힌 `local-demo-operator-token-not-secret`은 loopback 시연 전용이므로 다른 환경에서 사용하지 않습니다.
+토큰 누락, 잘못된 형식, 불일치는 모두 `401 Unauthorized`로 응답합니다. 기본 설정에는 토큰값이 없으며 운영자 토큰이 32자보다 짧으면 애플리케이션이 시작되지 않습니다. Compose에 적힌 `local-demo-operator-token-not-secret`은 loopback 시연 전용이므로 다른 환경에서 사용하지 않습니다.
 
 ## 검증 현황
 

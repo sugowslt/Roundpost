@@ -21,7 +21,7 @@ PostgreSQL 작업 큐를 공유하는 Worker 수를 늘렸을 때 처리량이 �
 | 수신기 | 로컬 Python 수신기, 응답 지연 0ms, `204 No Content` |
 | 반복 | 각 조합에서 유효한 결과 3회 |
 
-API 애플리케이션의 Worker는 `hook-relay.worker.enabled=false`로 끄고, Compose의 `worker-scale` profile만 확장했습니다. 확장 Worker는 호스트 포트를 열지 않고 같은 PostgreSQL과 수신기를 사용합니다. 실행이 끝나면 확장 Worker를 제거하고 API 애플리케이션 Worker와 수신기 지연을 기본값으로 되돌립니다.
+API 애플리케이션의 Worker는 `worker.enabled=false`로 끄고, Compose의 `worker-scale` profile만 확장했습니다. 확장 Worker는 호스트 포트를 열지 않고 같은 PostgreSQL과 수신기를 사용합니다. 실행이 끝나면 확장 Worker를 제거하고 API 애플리케이션 Worker와 수신기 지연을 기본값으로 되돌립니다.
 
 ## 결과
 

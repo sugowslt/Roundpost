@@ -19,7 +19,7 @@
 - `POST /api/v1/deliveries/{deliveryId}/redeliveries`
 
 - 클라이언트는 `Authorization: Bearer <token>`을 보냅니다.
-- 애플리케이션은 `HOOK_RELAY_OPERATOR_TOKEN` 환경변수에서 32자 이상의 운영자 토큰을 읽습니다.
+- 애플리케이션은 `application.yml`의 `operator-token`에 연결된 환경변수에서 32자 이상의 운영자 토큰을 읽습니다.
 - 토큰이 일치하면 `OPERATOR` 권한을 부여합니다.
 - 토큰 누락, 형식 오류, 불일치는 세부 원인을 구분하지 않고 `401 Unauthorized`로 응답합니다.
 - 인증 상태는 HTTP 세션에 저장하지 않습니다.

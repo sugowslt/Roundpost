@@ -2,7 +2,7 @@
 
 이 실험은 정상 수신처 B의 이벤트 접수부터 첫 HTTP 요청 도착까지 걸린 시간을 측정합니다. 같은 Worker 한 개에서 A의 응답이 즉시 돌아오는 경우와 400ms 지연되는 경우를 비교합니다. 각 회차에서 A 12건과 B 6건을 끝까지 확인합니다.
 
-변경 후 Worker는 HTTP를 보내기 직전에 한 건만 선점하고, 작업이 준비된 구독을 돌아가며 처리합니다. `hook-relay.worker.batch-size`는 한 폴링에서 처리할 최대 건수입니다.
+변경 후 Worker는 HTTP를 보내기 직전에 한 건만 선점하고, 작업이 준비된 구독을 돌아가며 처리합니다. `worker.batch-size`는 한 폴링에서 처리할 최대 건수입니다.
 
 ## 전후 비교
 
@@ -10,11 +10,12 @@
 2. 실험 전용 PostgreSQL을 시작합니다. 실행할 때마다 새 이름과 볼륨을 사용합니다. 명령 예시는 PowerShell 기준입니다.
 
    ```powershell
-   $name = "hook-relay-isolation-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+   $db = (Select-String -Path compose.yaml -Pattern '^\s+POSTGRES_DB:\s+(\w+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+   $name = "roundpost-isolation-$([guid]::NewGuid().ToString('N').Substring(0,8))"
    docker run -d --name $name -p 127.0.0.1:15432:5432 `
-       -e POSTGRES_DB=hook_relay -e POSTGRES_USER=hook_relay -e POSTGRES_PASSWORD=hook_relay `
+       -e POSTGRES_DB=$db -e POSTGRES_USER=$db -e POSTGRES_PASSWORD=$db `
        --mount "type=volume,source=$name-data,target=/var/lib/postgresql/data" postgres:17-alpine
-   docker exec $name pg_isready -U hook_relay -d hook_relay
+   docker exec $name pg_isready -U $db -d $db
    ```
 
 3. `pg_isready`가 연결을 받을 수 있다고 표시하면 저장소 루트에서 아래 명령을 실행합니다. 먼저 `$baselineJar`와 `$candidateJar`에 1단계에서 보관한 JAR 경로를 지정합니다. Java 17과 Node.js, Python이 필요합니다. 앱과 수신기는 각각 루프백 포트 18220, 18221, 18222를 사용합니다.

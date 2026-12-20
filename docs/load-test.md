@@ -49,10 +49,10 @@ k6의 `constant-arrival-rate`를 사용해 응답 속도와 무관하게 정해�
 새 PostgreSQL 컨테이너를 실행합니다.
 
 ```powershell
-docker run --name hook-relay-load-postgres `
-  -e POSTGRES_DB=hook_relay_load `
-  -e POSTGRES_USER=hook_relay `
-  -e POSTGRES_PASSWORD=hook_relay `
+docker run --name roundpost-load-postgres `
+  -e POSTGRES_DB=roundpost_load `
+  -e POSTGRES_USER=roundpost `
+  -e POSTGRES_PASSWORD=roundpost `
   -p 127.0.0.1:55432:5432 `
   -d postgres:17-alpine
 ```
@@ -60,7 +60,8 @@ docker run --name hook-relay-load-postgres `
 애플리케이션은 Worker의 다음 실행이 측정 구간 이후가 되도록 시작합니다.
 
 ```powershell
-.\gradlew.bat bootRun --args="--server.port=18080 --spring.datasource.url=jdbc:postgresql://localhost:55432/hook_relay_load --spring.datasource.username=hook_relay --spring.datasource.password=hook_relay --hook-relay.worker.poll-interval-millis=3600000"
+$prefix = (Select-String -Path src/main/resources/application.yml -Pattern '^(\S+):$' | Where-Object { $_.Line -notmatch '^(spring|management):' } | Select-Object -First 1).Matches[0].Groups[1].Value
+.\gradlew.bat bootRun --args="--server.port=18080 --spring.datasource.url=jdbc:postgresql://localhost:55432/roundpost_load --spring.datasource.username=roundpost --spring.datasource.password=roundpost --${prefix}.worker.poll-interval-millis=3600000"
 ```
 
 애플리케이션이 시작되면 다른 PowerShell에서 k6를 실행합니다. k6의 `setup` 함수가 구독 1개를 등록합니다.
@@ -75,8 +76,8 @@ docker run --rm `
 측정 후 애플리케이션을 종료하고 전용 컨테이너를 제거합니다.
 
 ```powershell
-docker stop hook-relay-load-postgres
-docker rm hook-relay-load-postgres
+docker stop roundpost-load-postgres
+docker rm roundpost-load-postgres
 ```
 
 같은 데이터베이스로 다시 실행하면 활성 구독이 늘어나 이벤트당 전달 작업 수가 달라집니다. 측정마다 새 컨테이너를 사용해야 같은 조건을 유지할 수 있습니다.

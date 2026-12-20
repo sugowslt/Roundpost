@@ -108,8 +108,8 @@
 - 전체 테스트: 43개 성공, 실패 0개, 오류 0개, skipped 0개
 - 서비스 상태: 5개 기동, 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana 정상
 - 전달 검증: 구독 1개 등록, 이벤트 1개 접수, 전달 작업 1개 `SUCCEEDED`
-- 관측 검증: Prometheus target `up`, Grafana `Hook Relay Overview` 6개 패널 렌더링
-- 격리 확인: 애플리케이션 이미지는 `hookrelay` 사용자로 실행, 호스트 공개 포트는 `127.0.0.1`에만 바인딩
+- 관측 검증: Prometheus target `up`, Grafana `웹훅 전송 현황` 6개 패널 렌더링
+- 격리 확인: 애플리케이션 이미지는 비루트 사용자로 실행, 호스트 공개 포트는 `127.0.0.1`에만 바인딩
 
 첫 빌드는 Gradle 사용자가 `/workspace/.gradle`을 만들 수 없어 중단됐습니다. 작업 경로를 Gradle 홈 아래로 옮긴 두 번째 시도도 Docker가 새 하위 디렉터리를 root 소유로 생성해 같은 오류가 발생했습니다. 경로를 바꾸는 대신 빌드 단계에서 `/workspace` 소유권만 `gradle` 사용자에게 부여했습니다. 빌드 사용자에게 추가 권한을 주지 않으면서 캐시와 산출물을 쓸 수 있어 이 방식을 사용했습니다.
 
@@ -118,7 +118,7 @@
 ## 2026-09-12 수동 재전송
 
 - 환경: Windows, Java 17.0.18, Gradle Wrapper 9.3.1, Docker 29.7.2
-- 통합 테스트 명령: `gradlew.bat test --tests com.sugowslt.hookrelay.integration.PostgreSqlIntegrationTest`
+- 통합 테스트 명령: `gradlew.bat test --tests "*.integration.PostgreSqlIntegrationTest"`
 - 전체 테스트 명령: `gradlew.bat test`
 - 전체 테스트 결과: 47개 성공, 실패 0개, 오류 0개, skipped 0개
 - PostgreSQL 통합 테스트: 12개 성공

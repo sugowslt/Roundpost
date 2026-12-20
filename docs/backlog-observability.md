@@ -50,7 +50,7 @@ Worker와 Gauge sampler가 기본 단일 스케줄러 스레드를 공유한 것
 
 현재 규칙은 원인과 조치가 분명한 세 조건만 포함합니다.
 
-- 모든 `hook-relay` 수집 대상 중단
+- 모든 웹훅 서버 수집 대상 중단
 - lease 없는 `PROCESSING` 작업이 1분 이상 유지됨
 - 최근 5분 선점 실패가 1분 이상 계속 관측됨
 
@@ -73,6 +73,8 @@ Docker Desktop을 실행한 뒤 저장소 루트에서 측정 스크립트를 �
 경보 규칙은 Prometheus 이미지에 포함된 `promtool`로 검사합니다.
 
 ```powershell
-docker compose run --rm --no-deps --entrypoint promtool prometheus check rules /etc/prometheus/rules/hook-relay-alerts.yml
-docker compose run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/tests/hook-relay-alerts.test.yml
+$rule = (Get-Item ops/prometheus/rules/*-alerts.yml).Name
+$testRule = (Get-Item ops/prometheus/tests/*-alerts.test.yml).Name
+docker compose run --rm --no-deps --entrypoint promtool prometheus check rules "/etc/prometheus/rules/$rule"
+docker compose run --rm --no-deps --entrypoint promtool prometheus test rules "/etc/prometheus/tests/$testRule"
 ```

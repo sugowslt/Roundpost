@@ -64,7 +64,7 @@ Docker Desktop을 실행하고 저장소 루트에서 아래 스크립트를 실
 6. 재선점 시각이 lease 만료 이후인지, 최종 상태와 이력이 `SUCCEEDED|1|SUCCEEDED`인지 검사합니다.
 7. 같은 전달 ID가 수신기에 `HELD`, `204` 두 번 기록됐는지 확인합니다.
 
-이 시나리오는 PostgreSQL에 저장한 작업이 Worker 종료 후 복구되는지 확인합니다. 첫 요청이 외부 서버에 도착한 뒤 결과 기록 전에 Worker가 종료되므로 수신기에는 같은 전달 ID가 두 번 도착합니다. 전달 대상은 `X-HookRelay-Delivery`를 멱등키로 사용해 중복 처리를 막아야 합니다.
+이 시나리오는 PostgreSQL에 저장한 작업이 Worker 종료 후 복구되는지 확인합니다. 첫 요청이 외부 서버에 도착한 뒤 결과 기록 전에 Worker가 종료되므로 수신기에는 같은 전달 ID가 두 번 도착합니다. 전달 대상은 전달 ID 헤더를 멱등키로 사용해 중복 처리를 막아야 합니다.
 
 ### 작업 대기열 적체 관측
 
@@ -100,7 +100,7 @@ Docker Desktop을 실행하고 저장소 루트에서 아래 스크립트를 실
 
 정상 실행 후 아래 화면을 확인할 수 있습니다.
 
-- Grafana: [Hook Relay Overview](http://127.0.0.1:3000/d/hook-relay-overview)
+- Grafana: [웹훅 전송 현황](http://127.0.0.1:3000/)
 - Prometheus: [Targets](http://127.0.0.1:9090/targets)
 - 애플리케이션: [Health](http://127.0.0.1:8080/actuator/health)
 
@@ -114,9 +114,9 @@ Prometheus의 [Alerts](http://127.0.0.1:9090/alerts) 화면에서 아래 규칙�
 
 | 경보 | 조건 | 대기 시간 |
 | --- | --- | ---: |
-| `HookRelayTargetDown` | `hook-relay` 수집 대상이 모두 응답하지 않음 | 1분 |
-| `HookRelayDeliveryQueueStalled` | lease 없는 `PROCESSING` 작업이 1건 이상 남음 | 1분 |
-| `HookRelayDeliveryClaimFailures` | 최근 5분 선점 실패가 계속 관측됨 | 1분 |
+| 수집 중단 | 웹훅 서버 수집 대상이 모두 응답하지 않음 | 1분 |
+| 대기열 정체 | lease 없는 `PROCESSING` 작업이 1건 이상 남음 | 1분 |
+| 선점 실패 | 최근 5분 선점 실패가 계속 관측됨 | 1분 |
 
 규칙 파일은 `promtool check rules`로 검사하고 정상 상태와 대상 중단·정체·선점 실패를 `promtool test rules`로 검증합니다. 로컬 Compose에는 Alertmanager를 포함하지 않아 이메일이나 메신저 알림은 보내지 않습니다.
 
@@ -124,11 +124,9 @@ Prometheus의 [Alerts](http://127.0.0.1:9090/alerts) 화면에서 아래 규칙�
 
 기본 애플리케이션은 HTTPS와 공개 주소만 Webhook 대상으로 허용합니다. Compose 환경은 내부 `webhook-receiver`에 요청을 보내기 위해 아래 설정을 로컬 시연에만 적용합니다.
 
-```yaml
-HOOK_RELAY_SECURITY_ALLOWED_SCHEMES: http,https
-HOOK_RELAY_SECURITY_ALLOW_NON_PUBLIC_TARGETS: "true"
-HOOK_RELAY_OPERATOR_TOKEN: ${HOOK_RELAY_OPERATOR_TOKEN:-local-demo-operator-token-not-secret}
-```
+- 웹훅 전송에 HTTP와 HTTPS를 모두 허용합니다.
+- 내부 수신기 주소를 허용합니다.
+- 운영자 토큰을 따로 지정하지 않으면 시연용 토큰을 씁니다.
 
 애플리케이션·Prometheus·Grafana 포트는 `127.0.0.1`에만 바인딩했습니다. PostgreSQL과 Webhook 수신기는 호스트에 포트를 공개하지 않습니다. Grafana 익명 접근도 로컬 시연 화면을 바로 확인하기 위한 설정입니다.
 
