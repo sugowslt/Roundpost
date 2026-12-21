@@ -48,4 +48,24 @@ class RetryPolicyTest {
 
         assertFalse(decision.shouldRetry)
     }
+
+    @Test
+    fun `jitter never extends an HTTP or network retry past the configured cap`() {
+        val limit = Duration.ofSeconds(5)
+        val policy = RetryPolicy(maxDelay = limit, jitterRatio = 1.0, random = { 1.0 })
+
+        assertEquals(limit, policy.forHttpStatus(503, completedAttempts = 3).delay)
+        assertEquals(limit, policy.forNetworkFailure(completedAttempts = 4).delay)
+        assertEquals(limit, policy.forHttpStatus(429, completedAttempts = 1, retryAfter = limit.plusSeconds(1)).delay)
+    }
+
+    @Test
+    fun `a non-divisible delay cap holds even for a long retry sequence`() {
+        val limit = Duration.ofMillis(1501)
+        val policy = RetryPolicy(maxAttempts = 100, maxDelay = limit, jitterRatio = 0.0)
+
+        for (attempt in listOf(2, 3, 11, 16, 31, 64, 99)) {
+            assertEquals(limit, policy.forNetworkFailure(attempt).delay, "attempt $attempt")
+        }
+    }
 }

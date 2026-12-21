@@ -28,7 +28,7 @@ class WebhookHttpIntegrationTest {
 
     @BeforeEach
     fun startServer() {
-        wireMock = WireMockServer(options().dynamicPort())
+        wireMock = WireMockServer(options().bindAddress("127.0.0.1").dynamicPort())
         wireMock.start()
     }
 
@@ -62,6 +62,23 @@ class WebhookHttpIntegrationTest {
             ),
             request.getHeader(WebhookSignatureService.SIGNATURE_HEADER),
         )
+    }
+
+    @Test
+    fun `만료된 선점으로는 보내지 않고 같은 전달 ID를 다시 선점하면 한 번 보낸다`() {
+        wireMock.stubFor(post(urlEqualTo("/events")).willReturn(aResponse().withStatus(204)))
+        val delivery = claimedDelivery()
+        val expired = RecordingQueue(delivery.copy(claimedAt = now.minusSeconds(30)))
+        val reclaimed = RecordingQueue(delivery.copy(leaseToken = UUID.randomUUID()))
+
+        worker(expired).processBatch()
+        worker(reclaimed).processBatch()
+
+        assertEquals(1, wireMock.allServeEvents.size)
+        val request = wireMock.allServeEvents.single().request
+        assertEquals(delivery.id.toString(), request.getHeader(WebhookSignatureService.DELIVERY_ID_HEADER))
+        assertEquals(null, expired.resolution)
+        assertIs<DeliveryResolution.Succeeded>(reclaimed.resolution)
     }
 
     @Test

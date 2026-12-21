@@ -2,15 +2,20 @@ package com.sugowslt.roundpost.delivery
 
 import com.sugowslt.roundpost.security.WebhookSignatureService
 import org.springframework.stereotype.Component
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 fun interface WebhookHttpClient {
     fun send(request: WebhookHttpRequest): WebhookHttpResponse
@@ -46,7 +51,26 @@ class JavaWebhookHttpClient : WebhookHttpClient {
             .header(WebhookSignatureService.DELIVERY_ID_HEADER, request.deliveryId)
             .POST(HttpRequest.BodyPublishers.ofString(request.payload, StandardCharsets.UTF_8))
             .build()
-        val response = client.send(httpRequest, HttpResponse.BodyHandlers.discarding())
+        // On JDK 17 the request timeout can stop at the headers, before the body is drained.
+        val budget = TimeUnit.NANOSECONDS.convert(request.timeout)
+        val startedAt = System.nanoTime()
+        val pending = client.sendAsync(httpRequest, HttpResponse.BodyHandlers.discarding())
+        val response = try {
+            pending.get(budget - (System.nanoTime() - startedAt), TimeUnit.NANOSECONDS)
+        } catch (exception: TimeoutException) {
+            pending.cancel(true)
+            throw HttpTimeoutException("Webhook response timed out")
+        } catch (exception: InterruptedException) {
+            pending.cancel(true)
+            throw exception
+        } catch (exception: ExecutionException) {
+            when (val cause = exception.cause) {
+                is IOException -> throw cause
+                is RuntimeException -> throw cause
+                is Error -> throw cause
+                else -> throw IOException("Webhook request failed", cause ?: exception)
+            }
+        }
         return WebhookHttpResponse(
             statusCode = response.statusCode(),
             retryAfter = RetryAfterParser.parse(

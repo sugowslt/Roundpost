@@ -1,7 +1,6 @@
 package com.sugowslt.roundpost.delivery
 
 import java.time.Duration
-import kotlin.math.pow
 
 data class RetryDecision(
     val shouldRetry: Boolean,
@@ -50,12 +49,16 @@ class RetryPolicy(
     private fun calculateBackoff(completedAttempts: Int): Duration {
         require(completedAttempts > 0) { "completedAttempts must be positive" }
 
-        val exponent = (completedAttempts - 1).coerceAtMost(30)
-        val multiplier = 2.0.pow(exponent).toLong()
-        val cappedMillis = baseDelay.toMillis()
-            .coerceAtMost(maxDelay.toMillis() / multiplier)
-            .times(multiplier)
+        var delay = baseDelay
+        var remaining = completedAttempts - 1
+        while (remaining > 0 && delay < maxDelay) {
+            // Saturate before doubling to avoid both overflow and truncating an uneven cap.
+            delay = delay.plus(minOf(delay, maxDelay.minus(delay)))
+            remaining--
+        }
         val jitterFactor = 1.0 - jitterRatio + (2.0 * jitterRatio * random().coerceIn(0.0, 1.0))
-        return Duration.ofMillis((cappedMillis * jitterFactor).toLong().coerceAtLeast(1))
+        if (jitterFactor == 1.0) return delay
+        val jitteredMillis = (delay.toMillis() * jitterFactor).toLong().coerceAtLeast(1)
+        return Duration.ofMillis(jitteredMillis).coerceAtMost(maxDelay)
     }
 }

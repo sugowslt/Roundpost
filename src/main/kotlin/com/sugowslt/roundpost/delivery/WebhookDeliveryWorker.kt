@@ -77,7 +77,10 @@ class WebhookDeliveryWorker(
     }
 
     private fun process(delivery: ClaimedDelivery): DeliveryMetricOutcome {
-        val resolution = resolve(delivery)
+        val resolution = resolve(delivery) ?: run {
+            log.warn("delivery.send.skipped deliveryId={} reason=lease_expired", delivery.id)
+            return DeliveryMetricOutcome.LEASE_LOST
+        }
         val recorded = deliveryQueue.recordResult(delivery, resolution, Instant.now(clock))
         if (!recorded) {
             log.warn("delivery.result.ignored deliveryId={} reason=lease_lost", delivery.id)
@@ -93,31 +96,44 @@ class WebhookDeliveryWorker(
         is DeliveryResolution.DeadLetter -> DeliveryMetricOutcome.DEAD_LETTER
     }
 
-    private fun resolve(delivery: ClaimedDelivery): DeliveryResolution {
-        return try {
+    // A null result means the lease expired before dispatch: no request and no attempt to record.
+    private fun resolve(delivery: ClaimedDelivery): DeliveryResolution? {
+        val leaseUntil = delivery.claimedAt.plusSeconds(leaseSeconds)
+        if (!clock.instant().isBefore(leaseUntil)) return null
+
+        try {
             webhookUrlPolicy.validate(delivery.endpointUrl)
-            val timestampSeconds = Instant.now(clock).epochSecond
+        } catch (exception: InvalidWebhookUrlException) {
+            if (!clock.instant().isBefore(leaseUntil)) return null
+            return DeliveryResolution.Failed(
+                statusCode = null,
+                errorMessage = "${exception.errorCode}: ${exception.message}",
+            )
+        }
+
+        val timestampSeconds = clock.instant().epochSecond
+        val signature = signatureService.sign(
+            secret = delivery.signingSecret,
+            timestampSeconds = timestampSeconds,
+            deliveryId = delivery.id.toString(),
+            payload = delivery.payload,
+        )
+        // Claim, address lookup and signing also consume the lease. The token still fences late results.
+        val remaining = Duration.between(clock.instant(), leaseUntil)
+        if (remaining <= Duration.ZERO) return null
+
+        return try {
             val response = httpClient.send(
                 WebhookHttpRequest(
                     endpointUrl = delivery.endpointUrl,
                     payload = delivery.payload,
-                    signature = signatureService.sign(
-                        secret = delivery.signingSecret,
-                        timestampSeconds = timestampSeconds,
-                        deliveryId = delivery.id.toString(),
-                        payload = delivery.payload,
-                    ),
+                    signature = signature,
                     timestampSeconds = timestampSeconds,
                     deliveryId = delivery.id.toString(),
-                    timeout = Duration.ofSeconds(requestTimeoutSeconds),
+                    timeout = minOf(Duration.ofSeconds(requestTimeoutSeconds), remaining),
                 ),
             )
             resolveHttpResponse(delivery, response)
-        } catch (exception: InvalidWebhookUrlException) {
-            DeliveryResolution.Failed(
-                statusCode = null,
-                errorMessage = "${exception.errorCode}: ${exception.message}",
-            )
         } catch (exception: IOException) {
             resolveNetworkFailure(delivery, exception)
         } catch (exception: InterruptedException) {

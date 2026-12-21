@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -45,6 +46,7 @@ class WebhookDeliveryWorkerTest {
 
         val resolution = assertIs<DeliveryResolution.Succeeded>(queue.resolution)
         assertEquals(204, resolution.statusCode)
+        assertEquals(Duration.ofSeconds(5), sentRequest?.timeout)
         assertEquals(1.0, claimedCount())
         assertEquals(2L, claimCount("succeeded"))
         assertEquals(1L, processingCount("succeeded"))
@@ -57,6 +59,69 @@ class WebhookDeliveryWorkerTest {
             ),
             sentRequest?.signature,
         )
+    }
+
+    @Test
+    fun `선점과 주소 확인에 쓴 시간을 빼고 남은 lease만큼만 응답을 기다린다`() {
+        val queue = RecordingDeliveryQueue(claimedDelivery())
+        val clock = WorkerClock(now.plusSeconds(20))
+        val policy = WebhookUrlPolicy(
+            hostResolver = HostResolver {
+                clock.current = now.plusMillis(28_750)
+                listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+            },
+        )
+        var sentRequest: WebhookHttpRequest? = null
+        val worker = worker(queue, clock = clock, policy = policy) { request ->
+            sentRequest = request
+            WebhookHttpResponse(204, null)
+        }
+
+        assertEquals(1, worker.processBatch())
+
+        assertEquals(Duration.ofMillis(1_250), sentRequest?.timeout)
+        assertEquals(now.plusSeconds(28).epochSecond, sentRequest?.timestampSeconds)
+        assertIs<DeliveryResolution.Succeeded>(queue.resolution)
+    }
+
+    @Test
+    fun `주소 확인 중 lease가 끝나면 요청을 보내거나 시도 횟수를 늘리지 않는다`() {
+        for (resolved in listOf(true, false)) {
+            val clock = WorkerClock(now)
+            val queue = RecordingDeliveryQueue(claimedDelivery(completedAttempts = 4))
+            val policy = WebhookUrlPolicy(
+                hostResolver = HostResolver {
+                    clock.current = now.plusSeconds(30)
+                    if (!resolved) throw IOException("lookup failed")
+                    listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+                },
+            )
+            var sends = 0
+            val worker = worker(queue, clock = clock, policy = policy) {
+                sends++
+                WebhookHttpResponse(204, null)
+            }
+
+            assertEquals(1, worker.processBatch())
+
+            assertEquals(0, sends)
+            assertEquals(null, queue.resolution)
+            assertEquals(1L, processingCount("lease_lost"))
+            assertEquals(0L, processingCount("processing_error"))
+        }
+    }
+
+    @Test
+    fun `lease가 남아 있을 때 주소 확인이 실패하면 기존 실패 정책을 따른다`() {
+        val queue = RecordingDeliveryQueue(claimedDelivery())
+        val policy = WebhookUrlPolicy(hostResolver = HostResolver { emptyList() })
+        val worker = worker(queue, policy = policy) { error("HTTP client must not be called") }
+
+        worker.processBatch()
+
+        assertIs<DeliveryResolution.Failed>(queue.resolution)
+        assertEquals(1L, processingCount("failed"))
+        assertEquals(0L, processingCount("lease_lost"))
     }
 
     @Test
@@ -142,6 +207,7 @@ class WebhookDeliveryWorkerTest {
     fun `lease를 잃은 결과는 별도 지표로 기록한다`() {
         val delivery = claimedDelivery()
         var available = true
+        var resultChecks = 0
         val queue = object : DeliveryQueue {
             override fun claim(
                 batchSize: Int,
@@ -155,14 +221,21 @@ class WebhookDeliveryWorkerTest {
                 delivery: ClaimedDelivery,
                 resolution: DeliveryResolution,
                 finishedAt: Instant,
-            ): Boolean = false
+            ): Boolean {
+                resultChecks++
+                return false
+            }
         }
-        val worker = worker(queue) {
-            WebhookHttpResponse(statusCode = 204, retryAfter = null)
+        val clock = WorkerClock(now)
+        val worker = worker(queue, clock = clock) {
+            clock.current = now.plusSeconds(31)
+            WebhookHttpResponse(204, null)
         }
 
         assertEquals(1, worker.processBatch())
         assertEquals(1L, processingCount("lease_lost"))
+        assertEquals(0L, processingCount("succeeded"))
+        assertEquals(1, resultChecks)
     }
 
     @Test
@@ -358,9 +431,17 @@ class WebhookDeliveryWorkerTest {
         }
     }
 
+    private class WorkerClock(var current: Instant) : Clock() {
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId): Clock = Clock.fixed(current, zone)
+        override fun instant(): Instant = current
+    }
+
     private fun worker(
         queue: DeliveryQueue,
         batchSize: Int = 20,
+        clock: Clock = Clock.fixed(now, ZoneOffset.UTC),
+        policy: WebhookUrlPolicy = urlPolicy,
         httpClient: WebhookHttpClient,
     ): WebhookDeliveryWorker {
         meterRegistry = SimpleMeterRegistry()
@@ -368,10 +449,10 @@ class WebhookDeliveryWorkerTest {
             deliveryQueue = queue,
             httpClient = httpClient,
             signatureService = signatureService,
-            webhookUrlPolicy = urlPolicy,
+            webhookUrlPolicy = policy,
             retryPolicy = RetryPolicy(random = { 0.5 }),
             deliveryMetrics = DeliveryMetrics(meterRegistry),
-            clock = Clock.fixed(now, ZoneOffset.UTC),
+            clock = clock,
             batchSize = batchSize,
             leaseSeconds = 30,
             requestTimeoutSeconds = 5,
