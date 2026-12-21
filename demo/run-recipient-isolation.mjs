@@ -151,8 +151,11 @@ function receive(recipient, line) {
   responses.set(key, previous);
 }
 
+const metricPrefixes = new Map();
 async function claimCount(port = workerPorts[0], outcome = 'succeeded') {
-  const metric = await request(`${localApi(port)}/actuator/metrics/hookrelay.delivery.claim?tag=outcome:${outcome}`);
+  const prefix = metricPrefixes.get(port);
+  assert.ok(prefix, 'Worker startup not observed');
+  const metric = await request(`${localApi(port)}/actuator/metrics/${prefix}.delivery.claim?tag=outcome:${outcome}`);
   const count = metric.measurements.find(({ statistic }) => statistic === 'COUNT')?.value;
   assert.ok(Number.isSafeInteger(count) && count >= 0, 'Missing claim count');
   return count;
@@ -254,6 +257,21 @@ async function trial(artifact, round, condition) {
 
 function startApp(artifact, block, port = workerPorts[0], schema) {
   const jdbc = 'jdbc:postgresql://127.0.0.1:15432/hook_relay';
+  // The archived baseline and candidate JARs predate the Roundpost rename.
+  const ready = /Started (Roundpost|HookRelay)ApplicationKt in /;
+  metricPrefixes.delete(port);
+  const settings = {
+    SECURITY_OPERATOR_TOKEN: 'local-demo-isolation-operator-token',
+    SECURITY_ALLOWED_SCHEMES: 'http,https',
+    SECURITY_ALLOW_NON_PUBLIC_TARGETS: 'true',
+    WORKER_ENABLED: 'true',
+    WORKER_BATCH_SIZE: '20',
+    WORKER_LEASE_SECONDS: '30',
+    WORKER_REQUEST_TIMEOUT_SECONDS: '5',
+    WORKER_POLL_INTERVAL_MILLIS: String(pollMs),
+  };
+  const workerEnv = Object.fromEntries(Object.entries(settings).flatMap(([key, value]) =>
+    [[`ROUNDPOST_${key}`, value], [`HOOK_RELAY_${key}`, value]]));
   return launch('java', [
     '-Xms128m', '-Xmx512m', '-XX:ActiveProcessorCount=2', '-jar', artifact.jar,
     '--server.address=127.0.0.1', `--server.port=${port}`,
@@ -261,15 +279,11 @@ function startApp(artifact, block, port = workerPorts[0], schema) {
   ], `${artifact.label}-${block}${schema ? `-${port}` : ''}`, {
     DB_URL: schema ? `${jdbc}?currentSchema=${schema}` : jdbc,
     DB_USERNAME: 'hook_relay', DB_PASSWORD: 'hook_relay',
-    HOOK_RELAY_SECURITY_OPERATOR_TOKEN: 'local-demo-isolation-operator-token',
-    HOOK_RELAY_SECURITY_ALLOWED_SCHEMES: 'http,https',
-    HOOK_RELAY_SECURITY_ALLOW_NON_PUBLIC_TARGETS: 'true',
-    HOOK_RELAY_WORKER_ENABLED: 'true',
-    HOOK_RELAY_WORKER_BATCH_SIZE: '20',
-    HOOK_RELAY_WORKER_LEASE_SECONDS: '30',
-    HOOK_RELAY_WORKER_REQUEST_TIMEOUT_SECONDS: '5',
-    HOOK_RELAY_WORKER_POLL_INTERVAL_MILLIS: String(pollMs),
-  }, /Started HookRelayApplicationKt in /);
+    ...workerEnv,
+  }, ready, line => {
+    const match = ready.exec(line);
+    if (match) metricPrefixes.set(port, match[1].toLowerCase());
+  });
 }
 
 function waitForApp(app, label, port = workerPorts[0]) {

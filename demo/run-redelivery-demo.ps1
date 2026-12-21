@@ -8,8 +8,8 @@ $repositoryRoot = Split-Path -Parent $PSScriptRoot
 if ($OperatorToken.Length -lt 32) {
     throw "Operator token must contain at least 32 characters"
 }
-$previousOperatorToken = $env:HOOK_RELAY_OPERATOR_TOKEN
-$env:HOOK_RELAY_OPERATOR_TOKEN = $OperatorToken
+$previousOperatorToken = $env:ROUNDPOST_OPERATOR_TOKEN
+$env:ROUNDPOST_OPERATOR_TOKEN = $OperatorToken
 
 function Invoke-DatabaseScalar {
     param(
@@ -131,5 +131,5 @@ try {
     $deliveryLogs | ForEach-Object { Write-Host $_.Line }
 } finally {
     Pop-Location
-    $env:HOOK_RELAY_OPERATOR_TOKEN = $previousOperatorToken
+    $env:ROUNDPOST_OPERATOR_TOKEN = $previousOperatorToken
 }

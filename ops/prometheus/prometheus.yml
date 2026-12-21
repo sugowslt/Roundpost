@@ -6,7 +6,7 @@ rule_files:
   - /etc/prometheus/rules/*.yml
 
 scrape_configs:
-  - job_name: hook-relay
+  - job_name: roundpost
     metrics_path: /actuator/prometheus
     static_configs:
       - targets:

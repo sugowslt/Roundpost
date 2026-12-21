@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$workerIntervalVariable = "HOOK_RELAY_WORKER_POLL_INTERVAL_MILLIS"
+$workerIntervalVariable = "ROUNDPOST_WORKER_POLL_INTERVAL_MILLIS"
 $receiverDelayVariable = "WEBHOOK_DELAY_MILLIS"
 $originalWorkerInterval = [Environment]::GetEnvironmentVariable($workerIntervalVariable, "Process")
 $originalReceiverDelay = [Environment]::GetEnvironmentVariable($receiverDelayVariable, "Process")
@@ -103,7 +103,7 @@ function Get-MetricValue {
 function Wait-WorkerInitialPoll {
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         $count = Get-MetricValue `
-            -MetricName "hookrelay_delivery_claim_seconds_count" `
+            -MetricName "roundpost_delivery_claim_seconds_count" `
             -Outcome "succeeded"
         if ($count -ge 1) {
             return
@@ -303,10 +303,10 @@ WHERE e.event_type = '$eventType';
         }
 
         $processingCount = Get-MetricValue `
-            -MetricName "hookrelay_delivery_processing_seconds_count" `
+            -MetricName "roundpost_delivery_processing_seconds_count" `
             -Outcome "succeeded"
         $processingSum = Get-MetricValue `
-            -MetricName "hookrelay_delivery_processing_seconds_sum" `
+            -MetricName "roundpost_delivery_processing_seconds_sum" `
             -Outcome "succeeded"
         if ([int]$processingCount -ne $EventCount) {
             throw "Processing metric count mismatch: expected=$EventCount actual=$processingCount"

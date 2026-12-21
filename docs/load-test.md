@@ -60,8 +60,7 @@ docker run --name roundpost-load-postgres `
 애플리케이션은 Worker의 다음 실행이 측정 구간 이후가 되도록 시작합니다.
 
 ```powershell
-$prefix = (Select-String -Path src/main/resources/application.yml -Pattern '^(\S+):$' | Where-Object { $_.Line -notmatch '^(spring|management):' } | Select-Object -First 1).Matches[0].Groups[1].Value
-.\gradlew.bat bootRun --args="--server.port=18080 --spring.datasource.url=jdbc:postgresql://localhost:55432/roundpost_load --spring.datasource.username=roundpost --spring.datasource.password=roundpost --${prefix}.worker.poll-interval-millis=3600000"
+.\gradlew.bat bootRun --args="--server.port=18080 --spring.datasource.url=jdbc:postgresql://localhost:55432/roundpost_load --spring.datasource.username=roundpost --spring.datasource.password=roundpost --roundpost.worker.poll-interval-millis=3600000"
 ```
 
 애플리케이션이 시작되면 다른 PowerShell에서 k6를 실행합니다. k6의 `setup` 함수가 구독 1개를 등록합니다.

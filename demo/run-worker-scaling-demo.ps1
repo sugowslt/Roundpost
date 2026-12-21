@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$workerEnabledVariable = "HOOK_RELAY_WORKER_ENABLED"
+$workerEnabledVariable = "ROUNDPOST_WORKER_ENABLED"
 $receiverDelayVariable = "WEBHOOK_DELAY_MILLIS"
 $originalWorkerEnabled = [Environment]::GetEnvironmentVariable($workerEnabledVariable, "Process")
 $originalReceiverDelay = [Environment]::GetEnvironmentVariable($receiverDelayVariable, "Process")
@@ -136,7 +136,7 @@ function Get-ApplicationProcessingCount {
     $response = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/actuator/prometheus"
     return Get-OutcomeMetricValue `
         -Content $response.Content `
-        -MetricName "hookrelay_delivery_processing_seconds_count" `
+        -MetricName "roundpost_delivery_processing_seconds_count" `
         -Outcome "succeeded"
 }
 
@@ -199,18 +199,18 @@ function Get-WorkerMetricSnapshots {
             Name = ([string]$containerName).Trim().TrimStart("/")
             Claimed = [int][Math]::Round((Get-UntaggedMetricValue `
                 -Content $content `
-                -MetricName "hookrelay_delivery_claimed_total"))
+                -MetricName "roundpost_delivery_claimed_total"))
             Processed = [int][Math]::Round((Get-OutcomeMetricValue `
                 -Content $content `
-                -MetricName "hookrelay_delivery_processing_seconds_count" `
+                -MetricName "roundpost_delivery_processing_seconds_count" `
                 -Outcome "succeeded"))
             ClaimQueries = [int][Math]::Round((Get-OutcomeMetricValue `
                 -Content $content `
-                -MetricName "hookrelay_delivery_claim_seconds_count" `
+                -MetricName "roundpost_delivery_claim_seconds_count" `
                 -Outcome "succeeded"))
             ClaimSeconds = Get-OutcomeMetricValue `
                 -Content $content `
-                -MetricName "hookrelay_delivery_claim_seconds_sum" `
+                -MetricName "roundpost_delivery_claim_seconds_sum" `
                 -Outcome "succeeded"
         }
     }

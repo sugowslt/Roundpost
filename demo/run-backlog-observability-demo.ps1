@@ -120,9 +120,9 @@ try {
         -Body $subscriptionBody
 
     $claimCountBefore = Invoke-PrometheusScalar `
-        -Query 'sum(hookrelay_delivery_claim_seconds_count{outcome="succeeded"}) or vector(0)'
+        -Query 'sum(roundpost_delivery_claim_seconds_count{outcome="succeeded"}) or vector(0)'
     $claimSecondsBefore = Invoke-PrometheusScalar `
-        -Query 'sum(hookrelay_delivery_claim_seconds_sum{outcome="succeeded"}) or vector(0)'
+        -Query 'sum(roundpost_delivery_claim_seconds_sum{outcome="succeeded"}) or vector(0)'
 
     $measurement = [Diagnostics.Stopwatch]::StartNew()
     $ingest = [Diagnostics.Stopwatch]::StartNew()
@@ -155,9 +155,9 @@ try {
         $peakDatabaseLeased = [Math]::Max($peakDatabaseLeased, $state.Leased)
 
         $prometheusClaimable = Invoke-PrometheusScalar `
-            -Query 'max(hookrelay_delivery_queue_depth{state="claimable"}) or vector(0)'
+            -Query 'max(roundpost_delivery_queue_depth{state="claimable"}) or vector(0)'
         $prometheusLeased = Invoke-PrometheusScalar `
-            -Query 'max(hookrelay_delivery_queue_depth{state="leased"}) or vector(0)'
+            -Query 'max(roundpost_delivery_queue_depth{state="leased"}) or vector(0)'
         $peakPrometheusClaimable = [Math]::Max($peakPrometheusClaimable, $prometheusClaimable)
         $peakPrometheusLeased = [Math]::Max($peakPrometheusLeased, $prometheusLeased)
 
@@ -207,9 +207,9 @@ SELECT concat_ws('|',
     }
 
     $claimCountAfter = Invoke-PrometheusScalar `
-        -Query 'sum(hookrelay_delivery_claim_seconds_count{outcome="succeeded"}) or vector(0)'
+        -Query 'sum(roundpost_delivery_claim_seconds_count{outcome="succeeded"}) or vector(0)'
     $claimSecondsAfter = Invoke-PrometheusScalar `
-        -Query 'sum(hookrelay_delivery_claim_seconds_sum{outcome="succeeded"}) or vector(0)'
+        -Query 'sum(roundpost_delivery_claim_seconds_sum{outcome="succeeded"}) or vector(0)'
     $claimCountDelta = $claimCountAfter - $claimCountBefore
     $claimSecondsDelta = $claimSecondsAfter - $claimSecondsBefore
     if ($claimCountDelta -le 0 -or $claimSecondsDelta -lt 0) {

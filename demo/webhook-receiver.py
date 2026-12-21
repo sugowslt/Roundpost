@@ -40,9 +40,9 @@ class WebhookHandler(BaseHTTPRequestHandler):
         payload = self.rfile.read(content_length).decode("utf-8")
         parsed_payload = json.loads(payload)
         record = {
-            "deliveryId": self.headers.get("X-HookRelay-Delivery"),
-            "timestamp": self.headers.get("X-HookRelay-Timestamp"),
-            "signature": self.headers.get("X-HookRelay-Signature"),
+            "deliveryId": self.headers.get("X-Roundpost-Delivery") or self.headers.get("X-HookRelay-Delivery"),
+            "timestamp": self.headers.get("X-Roundpost-Timestamp") or self.headers.get("X-HookRelay-Timestamp"),
+            "signature": self.headers.get("X-Roundpost-Signature") or self.headers.get("X-HookRelay-Signature"),
             "receivedAtEpochMillis": received_at_millis,
             "payload": parsed_payload,
         }

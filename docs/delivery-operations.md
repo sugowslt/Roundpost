@@ -12,13 +12,13 @@
 - `GET /api/v1/deliveries/{deliveryId}`
 - `POST /api/v1/deliveries/{deliveryId}/redeliveries`
 
-서버 토큰은 `application.yml`의 `operator-token`에 연결된 환경변수로 설정합니다. 아래 요청 예시에서는 같은 값을 셸 변수 `OPERATOR_TOKEN`에 담습니다. 누락되거나 일치하지 않으면 `401 Unauthorized`로 응답합니다. Compose의 기본 토큰은 loopback 시연 전용이며 다른 환경에서 재사용하지 않습니다.
+토큰은 `ROUNDPOST_OPERATOR_TOKEN` 환경변수로 설정합니다. 누락되거나 일치하지 않으면 `401 Unauthorized`로 응답합니다. Compose의 기본 토큰은 loopback 시연 전용이며 다른 환경에서 재사용하지 않습니다.
 
 ## 전달 목록 조회
 
 ```bash
 curl "http://localhost:8080/api/v1/deliveries?status=DEAD_LETTER&limit=30" \
-  -H "Authorization: Bearer $OPERATOR_TOKEN"
+  -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 ```
 
 | 조건 | 내용 |
@@ -36,7 +36,7 @@ curl "http://localhost:8080/api/v1/deliveries?status=DEAD_LETTER&limit=30" \
 
 ```bash
 curl "http://localhost:8080/api/v1/deliveries/{deliveryId}" \
-  -H "Authorization: Bearer $OPERATOR_TOKEN"
+  -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 ```
 
 상세 응답에는 아래 정보가 포함됩니다.

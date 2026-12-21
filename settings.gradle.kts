@@ -1,1 +1,1 @@
-rootProject.name = "hook-relay"
+rootProject.name = "roundpost"

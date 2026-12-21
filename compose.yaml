@@ -32,7 +32,7 @@ services:
       start_period: 5s
 
   app:
-    image: hook-relay-app:local
+    image: roundpost-app:local
     build:
       context: .
       dockerfile: Dockerfile
@@ -40,11 +40,11 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/hook_relay
       DB_USERNAME: hook_relay
       DB_PASSWORD: hook_relay
-      HOOK_RELAY_SECURITY_ALLOWED_SCHEMES: http,https
-      HOOK_RELAY_SECURITY_ALLOW_NON_PUBLIC_TARGETS: "true"
-      HOOK_RELAY_OPERATOR_TOKEN: ${HOOK_RELAY_OPERATOR_TOKEN:-local-demo-operator-token-not-secret}
-      HOOK_RELAY_WORKER_ENABLED: "${HOOK_RELAY_WORKER_ENABLED:-true}"
-      HOOK_RELAY_WORKER_POLL_INTERVAL_MILLIS: "${HOOK_RELAY_WORKER_POLL_INTERVAL_MILLIS:-1000}"
+      ROUNDPOST_SECURITY_ALLOWED_SCHEMES: http,https
+      ROUNDPOST_SECURITY_ALLOW_NON_PUBLIC_TARGETS: "true"
+      ROUNDPOST_OPERATOR_TOKEN: ${ROUNDPOST_OPERATOR_TOKEN:-local-demo-operator-token-not-secret}
+      ROUNDPOST_WORKER_ENABLED: "${ROUNDPOST_WORKER_ENABLED:-true}"
+      ROUNDPOST_WORKER_POLL_INTERVAL_MILLIS: "${ROUNDPOST_WORKER_POLL_INTERVAL_MILLIS:-1000}"
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -60,17 +60,17 @@ services:
       start_period: 20s
 
   worker:
-    image: hook-relay-app:local
+    image: roundpost-app:local
     profiles: ["worker-scale"]
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/hook_relay
       DB_USERNAME: hook_relay
       DB_PASSWORD: hook_relay
-      HOOK_RELAY_SECURITY_ALLOWED_SCHEMES: http,https
-      HOOK_RELAY_SECURITY_ALLOW_NON_PUBLIC_TARGETS: "true"
-      HOOK_RELAY_OPERATOR_TOKEN: ${HOOK_RELAY_OPERATOR_TOKEN:-local-demo-operator-token-not-secret}
-      HOOK_RELAY_WORKER_ENABLED: "true"
-      HOOK_RELAY_WORKER_POLL_INTERVAL_MILLIS: "${HOOK_RELAY_SCALE_WORKER_POLL_INTERVAL_MILLIS:-1000}"
+      ROUNDPOST_SECURITY_ALLOWED_SCHEMES: http,https
+      ROUNDPOST_SECURITY_ALLOW_NON_PUBLIC_TARGETS: "true"
+      ROUNDPOST_OPERATOR_TOKEN: ${ROUNDPOST_OPERATOR_TOKEN:-local-demo-operator-token-not-secret}
+      ROUNDPOST_WORKER_ENABLED: "true"
+      ROUNDPOST_WORKER_POLL_INTERVAL_MILLIS: "${ROUNDPOST_SCALE_WORKER_POLL_INTERVAL_MILLIS:-1000}"
     depends_on:
       postgres:
         condition: service_healthy

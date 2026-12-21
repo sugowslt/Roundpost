@@ -30,7 +30,7 @@ Worker의 1초 주기는 Spring `fixedDelay`입니다. 이전 실행이 끝난 �
 
 처리 구간은 해당 회차의 첫 번째 전달 시도 `started_at`부터 마지막 전달 시도 `finished_at`까지입니다. 처리량은 `500 / 처리 구간(초)`로 계산했습니다.
 
-스크립트가 기록하는 전체 경과 시간에는 애플리케이션 컨테이너 재생성과 health check 대기가 포함되므로 처리량 계산에는 사용하지 않았습니다. 전달 1건 평균은 애플리케이션의 `*_delivery_processing_seconds` Timer로 확인했습니다. 이 Timer에는 URL 검사, HTTP 요청, 결과 저장이 포함됩니다.
+스크립트가 기록하는 전체 경과 시간에는 애플리케이션 컨테이너 재생성과 health check 대기가 포함되므로 처리량 계산에는 사용하지 않았습니다. 전달 1건 평균은 애플리케이션의 `roundpost_delivery_processing_seconds` Timer로 확인했습니다. 이 Timer에는 URL 검사, HTTP 요청, 결과 저장이 포함됩니다.
 
 ## 결과
 

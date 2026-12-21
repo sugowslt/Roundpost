@@ -57,13 +57,13 @@ try {
     }
 
     $metrics = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/actuator/prometheus"
-    if ($metrics.Content -notmatch '(?m)^hookrelay_delivery_processing_seconds_count\{[^}]*outcome="succeeded"[^}]*\}') {
+    if ($metrics.Content -notmatch '(?m)^roundpost_delivery_processing_seconds_count\{[^}]*outcome="succeeded"[^}]*\}') {
         throw "Succeeded delivery metric was not exposed"
     }
-    if ($metrics.Content -notmatch '(?m)^hookrelay_delivery_claim_seconds_count\{[^}]*outcome="succeeded"[^}]*\}') {
+    if ($metrics.Content -notmatch '(?m)^roundpost_delivery_claim_seconds_count\{[^}]*outcome="succeeded"[^}]*\}') {
         throw "Delivery claim metric was not exposed"
     }
-    if ($metrics.Content -notmatch '(?m)^hookrelay_delivery_queue_depth\{[^}]*state="claimable"[^}]*\}') {
+    if ($metrics.Content -notmatch '(?m)^roundpost_delivery_queue_depth\{[^}]*state="claimable"[^}]*\}') {
         throw "Delivery queue depth metric was not exposed"
     }
 
@@ -75,7 +75,7 @@ try {
     Write-Host ""
     docker compose logs --tail 10 webhook-receiver
     Write-Host ""
-    Write-Host "Grafana:    http://127.0.0.1:3000/d/hook-relay-overview"
+    Write-Host "Grafana:    http://127.0.0.1:3000/d/roundpost-overview"
     Write-Host "Prometheus: http://127.0.0.1:9090"
     Write-Host "API health: http://127.0.0.1:8080/actuator/health"
     Write-Host ""

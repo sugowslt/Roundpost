@@ -10,8 +10,8 @@ RUN gradle bootJar --no-daemon
 
 FROM eclipse-temurin:17-jre-alpine AS runtime
 WORKDIR /app
-RUN addgroup -S hookrelay && adduser -S -G hookrelay hookrelay
-COPY --from=build --chown=hookrelay:hookrelay /workspace/build/libs/hook-relay-0.0.1-SNAPSHOT.jar app.jar
-USER hookrelay
+RUN addgroup -S roundpost && adduser -S -G roundpost roundpost
+COPY --from=build --chown=roundpost:roundpost /workspace/build/libs/roundpost-0.0.1-SNAPSHOT.jar app.jar
+USER roundpost
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
