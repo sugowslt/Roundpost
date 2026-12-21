@@ -1,9 +1,13 @@
 package com.sugowslt.roundpost.event
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.sugowslt.roundpost.common.ApiExceptionHandler
 import com.sugowslt.roundpost.delivery.DeliveryStore
 import com.sugowslt.roundpost.subscription.SubscriptionStore
 import com.sugowslt.roundpost.subscription.WebhookSubscription
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -76,6 +80,60 @@ class EventIntakeServiceTest {
 
         assertEquals(0, eventStore.size)
         assertEquals(0, deliveryStore.createdCount)
+    }
+
+    @Test
+    fun `첫 JSON 값 뒤에 다른 값이나 잘못된 문자가 있으면 저장하지 않는다`() {
+        listOf("""{} []""", "null true", """{"orderId":1} unfinished""").forEach { payload ->
+            val error = assertFailsWith<IllegalArgumentException>(payload) {
+                service.accept(command(payload = payload))
+            }
+            assertEquals("Payload must be valid JSON", error.message)
+        }
+        assertEquals(0, eventStore.size)
+        assertEquals(0, deliveryStore.createdCount)
+    }
+
+    @Test
+    fun `단일 JSON 값의 종류와 앞뒤 공백은 그대로 유지한다`() {
+        listOf("null", "false", "42", "\"one\"", "[1, 2]", "{ \"orderId\": 1 }").forEachIndexed { i, value ->
+            val payload = "\t$value\r\n"
+            val key = "single-json-$i"
+            service.accept(command(idempotencyKey = key, payload = payload))
+            assertEquals(payload, eventStore.findByIdempotencyKey(key)?.payload)
+        }
+    }
+
+    @Test
+    fun `두 이벤트를 한 번에 보낸 요청을 거절해도 같은 키로 한 건을 접수하고 재시도할 수 있다`() {
+        val mvc = MockMvcBuilders.standaloneSetup(EventController(service))
+            .setControllerAdvice(ApiExceptionHandler())
+            .build()
+        val key = "single-event"
+        fun submit(payload: String) = mvc.perform(
+            post("/api/v1/events/order.created")
+                .header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload),
+        ).andReturn().response
+
+        val payload = "{ \"orderId\": 1, \"name\": \"연필\" }\n"
+        val invalid = submit(payload + """{"orderId":2}""")
+        assertEquals(400, invalid.status)
+        assertEquals("REQUEST_INVALID", ObjectMapper().readTree(invalid.contentAsByteArray)["code"].asText())
+        assertEquals(0, eventStore.size)
+        assertEquals(0, deliveryStore.createdCount)
+
+        val first = submit(payload)
+        val replay = submit(payload)
+        assertEquals(202, first.status)
+        assertEquals("false", first.getHeader("Idempotency-Replayed"))
+        assertEquals(202, replay.status)
+        assertEquals("true", replay.getHeader("Idempotency-Replayed"))
+        assertEquals(payload, eventStore.findByIdempotencyKey(key)?.payload)
+        assertEquals(409, submit(payload.trimEnd()).status)
+        assertEquals(1, eventStore.size)
+        assertEquals(1, deliveryStore.createdCount)
     }
 
     private fun command(

@@ -1,6 +1,7 @@
 package com.sugowslt.roundpost.event
 
 import com.fasterxml.jackson.core.JsonProcessingException
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.sugowslt.roundpost.delivery.DeliveryStore
 import com.sugowslt.roundpost.subscription.EventTypePolicy
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 @Service
@@ -18,9 +20,11 @@ class EventIntakeService(
     private val eventStore: WebhookEventStore,
     private val subscriptionStore: SubscriptionStore,
     private val deliveryStore: DeliveryStore,
-    private val objectMapper: ObjectMapper,
+    objectMapper: ObjectMapper,
     private val clock: Clock,
 ) {
+    private val payloadReader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+
     @Transactional
     fun accept(command: AcceptEventCommand): AcceptedEvent {
         val eventType = EventTypePolicy.normalize(command.eventType)
@@ -32,7 +36,8 @@ class EventIntakeService(
         validateJson(command.payload)
 
         val fingerprint = RequestFingerprint.calculate(eventType, command.payload)
-        val now = Instant.now(clock)
+        // Return the same timestamp on first acceptance and after a PostgreSQL round trip.
+        val now = Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
         val event = WebhookEvent(
             id = UUID.randomUUID(),
             eventType = eventType,
@@ -69,7 +74,7 @@ class EventIntakeService(
 
     private fun validateJson(payload: String) {
         try {
-            objectMapper.readTree(payload)
+            payloadReader.readTree(payload)
         } catch (exception: JsonProcessingException) {
             throw IllegalArgumentException("Payload must be valid JSON", exception)
         }
