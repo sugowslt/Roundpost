@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Repository
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -190,7 +191,8 @@ class DeliveryQueryService(
         )
     }
 
-    @Transactional(readOnly = true)
+    // A worker can commit an attempt between the summary and history reads.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun get(deliveryId: UUID): DeliveryDetailResponse {
         val delivery = deliveryQueryStore.findById(deliveryId)
             ?: throw DeliveryNotFoundException(deliveryId)
