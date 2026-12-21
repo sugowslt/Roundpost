@@ -13,6 +13,7 @@ import com.sugowslt.roundpost.delivery.DeliveryRedeliveryStore
 import com.sugowslt.roundpost.delivery.DeliveryResolution
 import com.sugowslt.roundpost.delivery.DeliveryStore
 import com.sugowslt.roundpost.delivery.DeliveryStatus
+import com.sugowslt.roundpost.delivery.JavaWebhookHttpClient
 import com.sugowslt.roundpost.delivery.RetryPolicy
 import com.sugowslt.roundpost.delivery.WebhookDeliveryWorker
 import com.sugowslt.roundpost.delivery.WebhookHttpClient
@@ -25,6 +26,7 @@ import com.sugowslt.roundpost.security.HostResolver
 import com.sugowslt.roundpost.security.WebhookSignatureService
 import com.sugowslt.roundpost.security.WebhookUrlPolicy
 import com.sugowslt.roundpost.subscription.SubscriptionStore
+import com.sun.net.httpserver.HttpServer
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Timeout
@@ -42,6 +44,7 @@ import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.sql.Timestamp
 import java.time.Clock
 import java.time.Duration
@@ -49,6 +52,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -487,7 +491,7 @@ class PostgreSqlIntegrationTest {
 
     @Test
     @Timeout(value = 10, unit = TimeUnit.SECONDS)
-    fun `두 동시 선점 요청은 같은 작업을 중복 반환하지 않는다`() {
+    fun `두 동시 cursor 선점 요청은 같은 작업을 중복 반환하지 않는다`() {
         insertSubscription("order.created")
         eventIntakeService.accept(eventCommand("concurrent-event", "{\"orderId\":1}"))
         val claimAt = nextAttemptAt()
@@ -500,7 +504,7 @@ class PostgreSqlIntegrationTest {
                 executor.submit<List<ClaimedDelivery>> {
                     ready.countDown()
                     start.await()
-                    deliveryQueue.claim(1, Duration.ofSeconds(10), claimAt)
+                    deliveryQueue.claim(1, Duration.ofSeconds(10), claimAt, UUID(0, 0))
                 }
             }
             assertTrue(ready.await(5, TimeUnit.SECONDS))
@@ -692,6 +696,90 @@ class PostgreSqlIntegrationTest {
     }
 
     @Test
+    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    fun `cursor 뒤 작업이 잠겨 있으면 기다리지 않고 앞 수신자로 순환한다`() {
+        val first = insertSubscription("order.created", UUID.fromString("10000000-0000-0000-0000-000000000000"))
+        val second = insertSubscription("order.created", UUID.fromString("20000000-0000-0000-0000-000000000000"))
+        eventIntakeService.accept(eventCommand("cursor-locked", "{}"))
+        jdbcTemplate.update("UPDATE webhook_deliveries SET next_attempt_at = ?", Timestamp.from(now))
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            connection.prepareStatement("SELECT id FROM webhook_deliveries WHERE subscription_id = ? FOR UPDATE").use {
+                it.setObject(1, second)
+                it.executeQuery().use { rows -> assertTrue(rows.next()) }
+            }
+            val claimed = deliveryQueue.claim(1, Duration.ofSeconds(10), now, first).single()
+            assertEquals(first, claimed.subscriptionId)
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM webhook_deliveries WHERE status = 'PROCESSING'", Int::class.java,
+            ))
+            connection.rollback()
+        }
+    }
+
+    @Test
+    @Timeout(value = 5, unit = TimeUnit.SECONDS)
+    fun `cursor 선점은 선택하지 않은 행을 추가로 잠그지 않는다`() {
+        val first = insertSubscription("order.created", UUID.fromString("10000000-0000-0000-0000-000000000000"))
+        val second = insertSubscription("order.created", UUID.fromString("20000000-0000-0000-0000-000000000000"))
+        insertSubscription("order.created", UUID.fromString("30000000-0000-0000-0000-000000000000"))
+        eventIntakeService.accept(eventCommand("cursor-one-lock", "{}"))
+        jdbcTemplate.update("UPDATE webhook_deliveries SET next_attempt_at = ?", Timestamp.from(now))
+        transactionTemplate.executeWithoutResult {
+            val claimed = deliveryQueue.claim(1, Duration.ofSeconds(10), now, first).single()
+            assertEquals(second, claimed.subscriptionId)
+            dataSource.connection.use { connection ->
+                connection.autoCommit = false
+                connection.prepareStatement("SELECT id FROM webhook_deliveries WHERE id <> ? FOR UPDATE NOWAIT").use {
+                    it.setObject(1, claimed.id)
+                    it.executeQuery().use { rows ->
+                        var unlocked = 0
+                        while (rows.next()) unlocked++
+                        assertEquals(2, unlocked)
+                    }
+                }
+                connection.rollback()
+            }
+        }
+    }
+
+    @Test
+    fun `cursor는 미래 재시도를 제외하고 만료 lease를 회수하며 이전 token을 거절한다`() {
+        val first = insertSubscription("order.created", UUID.fromString("10000000-0000-0000-0000-000000000000"))
+        val second = insertSubscription("order.created", UUID.fromString("20000000-0000-0000-0000-000000000000"))
+        eventIntakeService.accept(eventCommand("cursor-expired", "{}"))
+        jdbcTemplate.update("UPDATE webhook_deliveries SET next_attempt_at = ?", Timestamp.from(now))
+        val old = deliveryQueue.claim(1, Duration.ofSeconds(10), now, first).single()
+        assertEquals(second, old.subscriptionId)
+        jdbcTemplate.update(
+            "UPDATE webhook_deliveries SET status = 'RETRY_WAIT', next_attempt_at = ? WHERE subscription_id = ?",
+            Timestamp.from(now.plusSeconds(100)), first,
+        )
+        assertTrue(deliveryQueue.claim(1, Duration.ofSeconds(10), now.plusSeconds(5), first).isEmpty())
+        jdbcTemplate.update("UPDATE webhook_deliveries SET next_attempt_at = ? WHERE id = ?",
+            Timestamp.from(now.plusSeconds(100)), old.id)
+        val reclaimed = deliveryQueue.claim(1, Duration.ofSeconds(10), now.plusSeconds(10), first).single()
+        assertEquals(old.id, reclaimed.id)
+        assertNotEquals(old.leaseToken, reclaimed.leaseToken)
+        assertFalse(deliveryQueue.recordResult(old, DeliveryResolution.Succeeded(204), now.plusSeconds(11)))
+        assertTrue(deliveryQueue.recordResult(reclaimed, DeliveryResolution.Succeeded(204), now.plusSeconds(11)))
+        assertEquals(1, count("webhook_delivery_attempts"))
+    }
+
+    @Test
+    fun `여러 건 cursor 요청은 기존 순환 정렬과 한도를 유지한다`() {
+        val first = insertSubscription("order.created", UUID.fromString("10000000-0000-0000-0000-000000000000"))
+        val second = insertSubscription("order.created", UUID.fromString("20000000-0000-0000-0000-000000000000"))
+        val third = insertSubscription("order.created", UUID.fromString("30000000-0000-0000-0000-000000000000"))
+        eventIntakeService.accept(eventCommand("cursor-multiple", "{}"))
+        jdbcTemplate.update("UPDATE webhook_deliveries SET next_attempt_at = ?", Timestamp.from(now))
+        assertEquals(listOf(third, first), deliveryQueue.claim(2, Duration.ofSeconds(10), now, second).map { it.subscriptionId })
+        assertEquals("PENDING", jdbcTemplate.queryForObject(
+            "SELECT status FROM webhook_deliveries WHERE subscription_id = ?", String::class.java, second,
+        ))
+    }
+
+    @Test
     fun `전달 중 준비된 다른 수신자를 다음에 처리하고 한 건씩만 lease한다`() {
         val slow = insertSubscription("order.created", UUID.fromString("10000000-0000-0000-0000-000000000000"))
         val healthy = insertSubscription("order.created", UUID.fromString("20000000-0000-0000-0000-000000000000"))
@@ -740,6 +828,142 @@ class PostgreSqlIntegrationTest {
                 Int::class.java,
             ),
         )
+    }
+
+    @Test
+    fun `handoff - 만료 직전에는 재선점할 수 없고 만료 시각에는 새 token을 발급한다`() {
+        insertSubscription("order.created")
+        eventIntakeService.accept(eventCommand("expiry-boundary", "{}"))
+        val first = deliveryQueue.claim(1, Duration.ofSeconds(30), nextAttemptAt()).single()
+        val expires = first.claimedAt.plusSeconds(30)
+        val lastInstant = expires.minusNanos(1)
+
+        assertTrue(deliveryQueue.claim(1, Duration.ofSeconds(30), lastInstant).isEmpty())
+        assertEquals(DeliveryQueueSnapshot(0, 0, 1, 0), deliveryQueueSnapshotStore.load(lastInstant))
+        assertEquals(DeliveryQueueSnapshot(1, 0, 0, 0), deliveryQueueSnapshotStore.load(expires))
+        val fresh = deliveryQueue.claim(1, Duration.ofSeconds(30), expires).single()
+        assertEquals(first.id, fresh.id)
+        assertNotEquals(first.leaseToken, fresh.leaseToken)
+    }
+
+    @Test
+    fun `handoff - 마이크로초 사이에서 시작된 lease를 앞당겨 회수하지 않는다`() {
+        val cursor = insertSubscription("order.created")
+        eventIntakeService.accept(eventCommand("lease-precision", "{}"))
+        val start = Instant.ofEpochSecond(nextAttemptAt().epochSecond + 1, 999_999_100)
+        val first = deliveryQueue.claim(1, Duration.ofSeconds(30), start, cursor).single()
+        val expires = start.plusSeconds(30)
+
+        assertTrue(deliveryQueue.claim(1, Duration.ofSeconds(30), expires.minusNanos(100), cursor).isEmpty())
+        val fresh = deliveryQueue.claim(1, Duration.ofSeconds(30), expires.plusNanos(900), cursor).single()
+        assertEquals(first.id, fresh.id)
+        assertNotEquals(first.leaseToken, fresh.leaseToken)
+    }
+
+    @Test
+    fun `handoff - 재시도 시각 전에는 대기열 지표와 실제 선점 모두 대기 상태를 유지한다`() {
+        insertSubscription("order.created")
+        eventIntakeService.accept(eventCommand("retry-precision", "{}"))
+        val start = nextAttemptAt()
+        val first = deliveryQueue.claim(1, Duration.ofSeconds(30), start).single()
+        val retryAt = start.plusSeconds(1).plusNanos(100)
+        assertTrue(deliveryQueue.recordResult(first, DeliveryResolution.RetryAt(retryAt, 503, "busy"), start))
+
+        val before = retryAt.minusNanos(100)
+        assertEquals(DeliveryQueueSnapshot(0, 1, 0, 0), deliveryQueueSnapshotStore.load(before))
+        assertTrue(deliveryQueue.claim(1, Duration.ofSeconds(30), before).isEmpty())
+        val due = retryAt.plusNanos(900)
+        assertEquals(DeliveryQueueSnapshot(1, 0, 0, 0), deliveryQueueSnapshotStore.load(due))
+        assertEquals(first.id, deliveryQueue.claim(1, Duration.ofSeconds(30), due).single().id)
+    }
+
+    @Test
+    fun `handoff - 전송 전에 lease가 만료되면 새 Worker만 요청을 보낸다`() {
+        verifyLeaseHandoff(expireBeforeSend = true)
+    }
+
+    @Test
+    fun `handoff - 이미 보낸 요청의 뒤늦은 503이 새 Worker의 성공을 덮어쓰지 않는다`() {
+        verifyLeaseHandoff(expireBeforeSend = false)
+    }
+
+    private fun verifyLeaseHandoff(expireBeforeSend: Boolean) {
+        insertSubscription("order.created")
+        eventIntakeService.accept(eventCommand("worker-handoff", "{}"))
+        val id = singleDeliveryId()
+        val start = nextAttemptAt()
+        val expires = start.plusSeconds(30)
+        val current = AtomicReference(start)
+        val clock = object : Clock() {
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+            override fun withZone(zone: ZoneId): Clock = this
+            override fun instant(): Instant = current.get()
+        }
+
+        val receipts = CopyOnWriteArrayList<String>()
+        val receiver = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        receiver.createContext("/events") { exchange ->
+            try {
+                exchange.requestBody.readAllBytes()
+                receipts += exchange.requestHeaders.getFirst(WebhookSignatureService.DELIVERY_ID_HEADER)
+                val status = if (!expireBeforeSend && receipts.size == 1) 503 else 204
+                exchange.sendResponseHeaders(status, -1)
+            } finally {
+                exchange.close()
+            }
+        }
+        receiver.start()
+        try {
+            jdbcTemplate.update(
+                "UPDATE webhook_subscriptions SET endpoint_url = ?",
+                "http://127.0.0.1:${receiver.address.port}/events",
+            )
+            val client = JavaWebhookHttpClient()
+            fun reclaim() {
+                current.set(expires)
+                assertEquals(1, worker(client, expires).processBatch())
+            }
+
+            // Interleave the two workers at a known boundary without sleeping for the lease.
+            val lateWrites = mutableListOf<Boolean>()
+            val delayedQueue = object : DeliveryQueue by deliveryQueue {
+                override fun claim(
+                    batchSize: Int,
+                    leaseDuration: Duration,
+                    now: Instant,
+                    afterSubscriptionId: UUID?,
+                ) = deliveryQueue.claim(batchSize, leaseDuration, now, afterSubscriptionId).also {
+                    if (expireBeforeSend) reclaim()
+                }
+
+                override fun recordResult(
+                    delivery: ClaimedDelivery,
+                    resolution: DeliveryResolution,
+                    finishedAt: Instant,
+                ) = deliveryQueue.recordResult(delivery, resolution, finishedAt).also { lateWrites += it }
+            }
+            val delayedClient = WebhookHttpClient { request ->
+                client.send(request).also { if (!expireBeforeSend) reclaim() }
+            }
+            assertEquals(1, worker(delayedClient, start, clock = clock, queue = delayedQueue).processBatch())
+
+            assertEquals(List(if (expireBeforeSend) 1 else 2) { id.toString() }, receipts.toList())
+            assertEquals(if (expireBeforeSend) emptyList() else listOf(false), lateWrites)
+            assertEquals("SUCCEEDED", deliveryStatus(id))
+            assertEquals(null, deliveryLastError(id))
+            assertEquals(1, deliveryAttemptCount(id))
+            assertEquals(1, count("webhook_delivery_attempts"))
+            assertEquals(
+                expires,
+                jdbcTemplate.queryForObject(
+                    "SELECT started_at FROM webhook_delivery_attempts WHERE delivery_id = ? AND status_code = 204",
+                    Timestamp::class.java,
+                    id,
+                )?.toInstant(),
+            )
+        } finally {
+            receiver.stop(0)
+        }
     }
 
     private fun insertSubscription(
@@ -845,12 +1069,14 @@ class PostgreSqlIntegrationTest {
         instant: Instant,
         batchSize: Int = 1,
         clock: Clock = Clock.fixed(instant, ZoneOffset.UTC),
+        queue: DeliveryQueue = deliveryQueue,
     ): WebhookDeliveryWorker =
         WebhookDeliveryWorker(
-            deliveryQueue = deliveryQueue,
+            deliveryQueue = queue,
             httpClient = httpClient,
             signatureService = WebhookSignatureService(),
             webhookUrlPolicy = WebhookUrlPolicy(
+                allowedSchemes = setOf("http", "https"),
                 hostResolver = HostResolver {
                     listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
                 },
@@ -876,5 +1102,14 @@ class PostgreSqlIntegrationTest {
         @ServiceConnection
         @JvmField
         val postgres = PostgreSQLContainer("postgres:17-alpine")
+            .withImagePullPolicy { false }
+            .withCreateContainerCmdModifier { command ->
+                command.hostConfig?.withPortBindings(
+                    com.github.dockerjava.api.model.PortBinding(
+                        com.github.dockerjava.api.model.Ports.Binding.bindIp("127.0.0.1"),
+                        com.github.dockerjava.api.model.ExposedPort(5432),
+                    ),
+                )
+            }
     }
 }

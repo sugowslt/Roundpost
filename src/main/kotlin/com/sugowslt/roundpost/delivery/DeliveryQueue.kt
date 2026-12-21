@@ -7,7 +7,16 @@ import org.springframework.transaction.annotation.Transactional
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
+
+// PostgreSQL stores microseconds. Never round an observation up or a deadline down.
+internal fun Instant.asQueueObservation(): Timestamp = Timestamp.from(truncatedTo(ChronoUnit.MICROS))
+
+private fun Instant.queueDeadline(): Instant {
+    val floor = truncatedTo(ChronoUnit.MICROS)
+    return if (floor == this) this else floor.plus(1, ChronoUnit.MICROS)
+}
 
 interface DeliveryQueue {
     fun claim(
@@ -76,13 +85,14 @@ class JdbcDeliveryQueue(
 
         val leaseToken = UUID.randomUUID()
         val parameters = MapSqlParameterSource()
-            .addValue("now", Timestamp.from(now))
-            .addValue("leaseUntil", Timestamp.from(now.plus(leaseDuration)))
+            .addValue("now", now.asQueueObservation())
+            .addValue("leaseUntil", Timestamp.from(now.plus(leaseDuration).queueDeadline()))
             .addValue("leaseToken", leaseToken)
             .addValue("batchSize", batchSize)
             .addValue("afterSubscriptionId", afterSubscriptionId)
 
-        return jdbcTemplate.query(CLAIM_SQL, parameters) { resultSet, _ ->
+        val claimSql = if (batchSize == 1 && afterSubscriptionId != null) CLAIM_SQL else FALLBACK_CLAIM_SQL
+        return jdbcTemplate.query(claimSql, parameters) { resultSet, _ ->
             ClaimedDelivery(
                 id = resultSet.getObject("id", UUID::class.java),
                 eventId = resultSet.getObject("event_id", UUID::class.java),
@@ -143,7 +153,7 @@ class JdbcDeliveryQueue(
 
         is DeliveryResolution.RetryAt -> PersistedDeliveryState(
             status = DeliveryStatus.RETRY_WAIT,
-            nextAttemptAt = nextAttemptAt,
+            nextAttemptAt = nextAttemptAt.queueDeadline(),
             outcome = "RETRY_SCHEDULED",
         )
 
@@ -170,6 +180,56 @@ class JdbcDeliveryQueue(
         private const val MAX_ERROR_LENGTH = 1000
 
         private val CLAIM_SQL = """
+            WITH forward_candidate AS MATERIALIZED (
+                SELECT id
+                FROM webhook_deliveries
+                WHERE subscription_id > CAST(:afterSubscriptionId AS uuid)
+                  AND status IN ('PENDING', 'RETRY_WAIT', 'PROCESSING')
+                  AND ((status IN ('PENDING', 'RETRY_WAIT') AND next_attempt_at <= :now)
+                    OR (status = 'PROCESSING' AND lease_until <= :now))
+                ORDER BY subscription_id, next_attempt_at, id
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            ), wrap_candidate AS MATERIALIZED (
+                SELECT id
+                FROM webhook_deliveries
+                WHERE NOT EXISTS (SELECT 1 FROM forward_candidate)
+                  AND subscription_id <= CAST(:afterSubscriptionId AS uuid)
+                  AND status IN ('PENDING', 'RETRY_WAIT', 'PROCESSING')
+                  AND ((status IN ('PENDING', 'RETRY_WAIT') AND next_attempt_at <= :now)
+                    OR (status = 'PROCESSING' AND lease_until <= :now))
+                ORDER BY subscription_id, next_attempt_at, id
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            ), candidates AS (
+                SELECT id FROM forward_candidate
+                UNION ALL
+                SELECT id FROM wrap_candidate
+            ), claimed AS (
+                UPDATE webhook_deliveries delivery
+                SET status = 'PROCESSING',
+                    lease_until = :leaseUntil,
+                    lease_token = :leaseToken,
+                    updated_at = :now
+                FROM candidates
+                WHERE delivery.id = candidates.id
+                RETURNING delivery.*
+            )
+            SELECT claimed.id,
+                   claimed.event_id,
+                   event.event_type,
+                   event.payload,
+                   claimed.subscription_id,
+                   subscription.endpoint_url,
+                   subscription.signing_secret,
+                   claimed.attempt_count,
+                   claimed.lease_token
+            FROM claimed
+            JOIN webhook_events event ON event.id = claimed.event_id
+            JOIN webhook_subscriptions subscription ON subscription.id = claimed.subscription_id
+        """.trimIndent()
+
+        private val FALLBACK_CLAIM_SQL = """
             WITH candidates AS (
                 SELECT id,
                        CASE
