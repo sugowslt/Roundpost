@@ -6,7 +6,6 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Repository
-import java.sql.Timestamp
 import java.time.Clock
 import java.time.Instant
 
@@ -28,7 +27,7 @@ class JdbcDeliveryQueueSnapshotStore(
     override fun load(now: Instant): DeliveryQueueSnapshot = checkNotNull(
         jdbcTemplate.queryForObject(
             SNAPSHOT_SQL,
-            MapSqlParameterSource("now", Timestamp.from(now)),
+            MapSqlParameterSource("now", now.asQueueObservation()),
         ) { resultSet, _ ->
             DeliveryQueueSnapshot(
                 claimable = resultSet.getLong("claimable"),
@@ -79,8 +78,10 @@ class DeliveryQueueMetricsSampler(
     @Scheduled(fixedDelayString = "\${roundpost.metrics.queue-snapshot-interval-millis:5000}")
     fun sample() {
         try {
-            deliveryMetrics.recordQueueSnapshot(snapshotStore.load(Instant.now(clock)))
+            val sampledAt = clock.instant()
+            deliveryMetrics.recordQueueSnapshot(snapshotStore.load(sampledAt), sampledAt)
         } catch (exception: RuntimeException) {
+            deliveryMetrics.recordQueueSnapshotFailure()
             log.warn("delivery.queue.snapshot.failed", exception)
         }
     }

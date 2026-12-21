@@ -120,20 +120,32 @@ Redis와 Kafka는 첫 구현에 넣지 않습니다. PostgreSQL만으로 작업 
 
 ## 운영 지표
 
-지표 이름의 `*`는 애플리케이션 접두사를 뜻합니다.
-
-- `*.delivery.claimed`: Worker가 선점한 전달 작업 수
-- `*.delivery.claim`: 선점 SQL 실행 횟수와 소요 시간
-- `*.delivery.queue.depth`: 현재 작업 대기열 수
-- `*.delivery.processing`: 결과별 처리 횟수와 소요 시간
+- `roundpost.delivery.claimed`: Worker가 선점한 전달 작업 수
+- `roundpost.delivery.claim`: 선점 SQL 실행 횟수와 소요 시간
+- `roundpost.delivery.queue.depth`: 마지막으로 조회에 성공한 대기열의 상태별 작업 수
+- `roundpost.delivery.queue.snapshot.last.success.timestamp`: 마지막으로 유효한 작업 수를 조회한 시각(Unix 초)
+- `roundpost.delivery.queue.snapshot.failures`: 대기열 조회·검증에 실패한 누적 횟수
+- `roundpost.delivery.processing`: 결과별 처리 횟수와 소요 시간
 
 작업 대기열은 `claimable`, `scheduled`, `leased`, `stalled` 네 상태로 나눕니다. `claimable`에는 바로 선점할 수 있는 작업과 lease가 만료된 작업이 포함됩니다. `stalled`는 `PROCESSING` 상태인데 lease가 없는 비정상 작업입니다. 5초마다 PostgreSQL을 한 번 조회해 Gauge를 갱신하므로 Prometheus scrape 요청이 DB 쿼리를 직접 실행하지 않습니다.
+
+대기열 조회에 실패해도 마지막 작업 수와 조회 시각은 그대로 남습니다. 첫 조회에 성공하기 전에는 두 값이 모두 0이므로 작업 수만 보고 대기열이 비었다고 판단할 수 없습니다.
+
+아래 PromQL은 최근 15초 안에 조회에 성공한 인스턴스만 골라 상태별 최댓값을 구합니다. 모두 오래된 값이면 0이 아니라 결과가 없습니다. 15초는 로컬 조회 주기(5초)를 기준으로 든 예시이며, 기존 Grafana 그래프에는 이 필터를 적용하지 않았습니다.
+
+```promql
+max by (state) (
+  roundpost_delivery_queue_depth{job="roundpost"}
+  and on (job, instance)
+  (roundpost_delivery_queue_snapshot_last_success_timestamp_seconds{job="roundpost"} > time() - 15)
+)
+```
 
 Worker가 전달 요청을 처리하는 동안 Gauge 갱신이 밀리지 않도록 Spring 스케줄러 pool은 2개 스레드를 사용합니다. Prometheus에는 전체 애플리케이션 대상 중단, lease 없는 처리 작업, 선점 쿼리 실패를 감지하는 경보 규칙을 등록했습니다. 로컬 Compose에는 Alertmanager를 연결하지 않아 경보 상태만 확인할 수 있고 외부 알림은 전송하지 않습니다.
 
 여러 애플리케이션 인스턴스가 같은 DB를 보면 각 인스턴스가 전역 작업 수를 동일하게 노출할 수 있습니다. Grafana의 작업 대기열 그래프는 인스턴스별 값을 더하지 않고 상태별 최댓값을 사용합니다. 처리 결과는 `succeeded`, `retry_scheduled`, `failed`, `dead_letter`, `lease_lost`, `processing_error`로 구분하며 전달 ID, 구독 ID, endpoint URL처럼 계속 늘어날 수 있는 값은 태그에서 제외했습니다.
 
-지표는 `/actuator/metrics`에서 확인할 수 있고 Prometheus scrape 형식은 `/actuator/prometheus`에서 제공합니다. 로컬 Docker Compose 환경에서는 Prometheus가 5초마다 수집하며 Grafana의 `웹훅 전송 현황` 대시보드에서 작업 대기열, 선점 시간, 전달 결과를 확인할 수 있습니다.
+지표는 `/actuator/metrics`에서 확인할 수 있고 Prometheus scrape 형식은 `/actuator/prometheus`에서 제공합니다. 로컬 Docker Compose 환경에서는 Prometheus가 5초마다 수집하며 Grafana의 `Roundpost Overview` 대시보드에서 작업 대기열, 선점 시간, 전달 결과를 확인할 수 있습니다.
 
 ## 로컬 시연
 
@@ -143,7 +155,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 .\demo\run-demo.ps1
 ```
 
-스크립트는 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/](http://127.0.0.1:3000/)에서 볼 수 있습니다.
+스크립트는 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/d/roundpost-overview](http://127.0.0.1:3000/d/roundpost-overview)에서 볼 수 있습니다.
 
 실패한 전달의 수동 재전송은 별도 스크립트로 확인합니다. 첫 요청을 `400`으로 실패시킨 뒤 재전송 API를 호출하고, 두 번째 요청이 `204`로 끝나는지와 시도 이력 `FAILED,SUCCEEDED`를 검사합니다.
 
@@ -151,7 +163,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 .\demo\run-redelivery-demo.ps1
 ```
 
-스크립트의 기본 운영자 토큰은 Compose 전용 공개 시연값입니다. 다른 값을 시험하려면 Compose의 운영자 토큰과 스크립트의 `-OperatorToken` 인자를 같은 32자 이상 값으로 바꿉니다.
+스크립트의 기본 운영자 토큰은 Compose 전용 공개 시연값입니다. 다른 값을 시험하려면 Compose의 `ROUNDPOST_OPERATOR_TOKEN`과 스크립트의 `-OperatorToken` 인자를 같은 32자 이상 값으로 바꿉니다.
 
 Worker 강제 종료 후 복구는 아래 스크립트로 확인합니다. 첫 요청을 수신기가 보류한 상태에서 애플리케이션만 `SIGKILL`로 종료하고, 재기동한 Worker가 lease 만료 후 같은 전달 ID를 다시 보내는지 검사합니다.
 
@@ -210,24 +222,22 @@ curl -X POST http://localhost:8080/api/v1/events/order.created \
 
 운영자는 상태별 전달 목록에서 전달 ID를 찾고 상세 응답에서 시도 이력을 확인할 수 있습니다. 목록은 기본 30건, 최대 100건이며 응답의 `nextCursor`로 다음 페이지를 조회합니다.
 
-아래 예시의 `OPERATOR_TOKEN`은 서버에 설정한 운영자 토큰을 담은 셸 변수입니다.
-
 ```bash
 curl "http://localhost:8080/api/v1/deliveries?status=DEAD_LETTER&limit=30" \
-  -H "Authorization: Bearer $OPERATOR_TOKEN"
+  -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 
 curl http://localhost:8080/api/v1/deliveries/{deliveryId} \
-  -H "Authorization: Bearer $OPERATOR_TOKEN"
+  -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 ```
 
 실패가 확정된 전달은 전달 ID로 다시 요청할 수 있습니다. 접수된 작업은 `202 Accepted`와 `PENDING` 상태를 반환하고 Worker가 비동기로 처리합니다. 이미 대기·처리 중이거나 성공한 전달은 `409 Conflict`, 없는 전달은 `404 Not Found`로 응답합니다.
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/deliveries/{deliveryId}/redeliveries \
-  -H "Authorization: Bearer $OPERATOR_TOKEN"
+  -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 ```
 
-토큰 누락, 잘못된 형식, 불일치는 모두 `401 Unauthorized`로 응답합니다. 기본 설정에는 토큰값이 없으며 운영자 토큰이 32자보다 짧으면 애플리케이션이 시작되지 않습니다. Compose에 적힌 `local-demo-operator-token-not-secret`은 loopback 시연 전용이므로 다른 환경에서 사용하지 않습니다.
+토큰 누락, 잘못된 형식, 불일치는 모두 `401 Unauthorized`로 응답합니다. 기본 설정에는 토큰값이 없으며 `ROUNDPOST_OPERATOR_TOKEN`이 32자보다 짧으면 애플리케이션이 시작되지 않습니다. Compose에 적힌 `local-demo-operator-token-not-secret`은 loopback 시연 전용이므로 다른 환경에서 사용하지 않습니다.
 
 ## 검증 현황
 
