@@ -1,0 +1,37 @@
+diff --git a/src/main/kotlin/com/sugowslt/roundpost/delivery/WebhookDeliveryWorker.kt b/src/main/kotlin/com/sugowslt/roundpost/delivery/WebhookDeliveryWorker.kt
+index a8022f7..9445f31 100644
+--- a/src/main/kotlin/com/sugowslt/roundpost/delivery/WebhookDeliveryWorker.kt
++++ b/src/main/kotlin/com/sugowslt/roundpost/delivery/WebhookDeliveryWorker.kt
+@@ -33,4 +33,7 @@ class WebhookDeliveryWorker(
+     private var lastSubscriptionId: UUID? = null
++    private val policy = System.getProperty("experiment.claim", "rotate")
++        .also { require(it in setOf("bulk", "single", "rotate")) }
+
+     init {
++        log.info("claim-experiment.policy={}", policy)
+         require(batchSize in 1..100) { "batchSize must be between 1 and 100" }
+@@ -43,6 +46,7 @@ class WebhookDeliveryWorker(
+     fun processBatch(): Int {
++        val block = if (policy == "bulk") claim(batchSize) else null
+         var processed = 0
+         while (processed < batchSize && !Thread.currentThread().isInterrupted) {
+-            val delivery = claimNext() ?: break
+-            lastSubscriptionId = delivery.subscriptionId
++            val delivery = if (block == null) claim(1).singleOrNull() ?: break else block.getOrNull(processed) ?: break
++            if (policy == "rotate") lastSubscriptionId = delivery.subscriptionId
+             val sample = deliveryMetrics.startProcessing()
+@@ -60,3 +64,3 @@ class WebhookDeliveryWorker(
+
+-    private fun claimNext(): ClaimedDelivery? {
++    private fun claim(limit: Int): List<ClaimedDelivery> {
+         val claimSample = deliveryMetrics.startClaim()
+@@ -64,3 +68,3 @@ class WebhookDeliveryWorker(
+             deliveryQueue.claim(
+-                batchSize = 1,
++                batchSize = limit,
+                 leaseDuration = Duration.ofSeconds(leaseSeconds),
+@@ -75,3 +79,3 @@ class WebhookDeliveryWorker(
+         deliveryMetrics.recordClaimed(claimed.size)
+-        return claimed.singleOrNull()
++        return claimed
+     }

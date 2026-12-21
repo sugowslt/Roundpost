@@ -25,6 +25,15 @@ test('the frozen plan covers eight cells with 40 scheduled B requests per round 
   assert.equal(plan.requestTimeoutSeconds, 5);
 });
 
+test('policy comparison changes only the worker matrix and claim strategy', () => {
+  const script = fileURLToPath(new URL('./run-recipient-isolation.mjs', import.meta.url));
+  const plan = (...args) => JSON.parse(execFileSync(process.execPath,
+    [script, '--multi-worker', '--plan-only', ...args], { encoding: 'utf8' }));
+  assert.deepEqual(plan('--policy-jar', 'experiment.jar'), {
+    ...plan(), workerCounts: [4], artifacts: ['bulk', 'single', 'rotate'],
+  });
+});
+
 test('a retried delivery contributes its earliest arrival once and a hidden first attempt is excluded', () => {
   const result = summarizeDeliveries(
     [accepted('1'), accepted('2'), accepted('3'), accepted('4', 'A'), accepted('5', 'A')],

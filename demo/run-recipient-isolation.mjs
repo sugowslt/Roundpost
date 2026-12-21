@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createWriteStream } from 'node:fs';
+import { appendFileSync, createWriteStream } from 'node:fs';
 import { access, mkdtemp } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
@@ -16,6 +16,7 @@ import { p95, summarizeDeliveries, summarizeTrials } from './recipient-isolation
 const { values: args } = parseArgs({ options: {
   baseline: { type: 'string' },
   candidate: { type: 'string' },
+  'policy-jar': { type: 'string' },
   'database-container': { type: 'string' },
   output: { type: 'string', default: '.' },
   rounds: { type: 'string', default: '5' },
@@ -27,11 +28,14 @@ const { values: args } = parseArgs({ options: {
 const rounds = Number(args.rounds);
 assert.ok(Number.isInteger(rounds) && rounds >= 1, 'Use a positive integer for --rounds');
 const multi = args['multi-worker'];
+const policyJar = args['policy-jar'];
+if (policyJar) assert.ok(multi && !args.baseline && !args.candidate && !args['crash-only'],
+  'Use --policy-jar with --multi-worker only');
 const pollMs = 1000;
 const slowMs = 400;
 const multiPlan = {
-  workerCounts: [2, 4],
-  artifacts: ['baseline', 'candidate'],
+  workerCounts: policyJar ? [4] : [2, 4],
+  artifacts: policyJar ? ['bulk', 'single', 'rotate'] : ['baseline', 'candidate'],
   conditions: ['fast', 'slow'],
   rounds, warmupPerArtifactBlock: 1,
   aEvents: 80, aSubmissionConcurrency: 8, bEvents: 40, firstBMs: 1250, bIntervalMs: 100,
@@ -46,12 +50,13 @@ if (args['plan-only']) {
   process.exit(0);
 }
 
-assert.ok(args.baseline && args['database-container'],
+assert.ok((args.baseline || policyJar) && args['database-container'],
   'Required options: --baseline BOOT_JAR --database-container LOCAL_POSTGRES');
-assert.ok(!multi || args.candidate, '--multi-worker requires both --baseline and --candidate');
+assert.ok(!multi || policyJar || args.candidate, '--multi-worker requires both --baseline and --candidate');
 assert.match(args['database-container'], /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/);
 
-const artifacts = [{ label: 'baseline', jar: resolve(args.baseline) }];
+const artifacts = policyJar ? multiPlan.artifacts.map(label => ({ label, jar: resolve(policyJar) }))
+  : [{ label: 'baseline', jar: resolve(args.baseline) }];
 if (args.candidate) artifacts.push({ label: 'candidate', jar: resolve(args.candidate) });
 await Promise.all(artifacts.map(({ jar }) => access(jar)));
 const runDirectory = await mkdtemp(resolve(args.output, 'recipient-isolation-'));
@@ -171,6 +176,7 @@ async function database(query, schema) {
 }
 
 function emit(record) {
+  if (policyJar) appendFileSync(resolve(runDirectory, 'trials.jsonl'), JSON.stringify(record) + '\n');
   console.log(JSON.stringify(record));
 }
 
@@ -260,6 +266,7 @@ function startApp(artifact, block, port = workerPorts[0], schema) {
   // The archived baseline and candidate JARs predate the Roundpost rename.
   const ready = /Started (Roundpost|HookRelay)ApplicationKt in /;
   metricPrefixes.delete(port);
+  let verifiedPolicy = !policyJar;
   const settings = {
     SECURITY_OPERATOR_TOKEN: 'local-demo-isolation-operator-token',
     SECURITY_ALLOWED_SCHEMES: 'http,https',
@@ -273,7 +280,8 @@ function startApp(artifact, block, port = workerPorts[0], schema) {
   const workerEnv = Object.fromEntries(Object.entries(settings).flatMap(([key, value]) =>
     [[`ROUNDPOST_${key}`, value], [`HOOK_RELAY_${key}`, value]]));
   return launch('java', [
-    '-Xms128m', '-Xmx512m', '-XX:ActiveProcessorCount=2', '-jar', artifact.jar,
+    '-Xms128m', '-Xmx512m', '-XX:ActiveProcessorCount=2',
+    ...(policyJar ? ['-Dexperiment.claim=' + artifact.label] : []), '-jar', artifact.jar,
     '--server.address=127.0.0.1', `--server.port=${port}`,
     ...(schema ? [`--spring.flyway.default-schema=${schema}`, `--spring.datasource.hikari.maximum-pool-size=${multiPlan.poolSizePerJvm}`] : []),
   ], `${artifact.label}-${block}${schema ? `-${port}` : ''}`, {
@@ -281,8 +289,9 @@ function startApp(artifact, block, port = workerPorts[0], schema) {
     DB_USERNAME: 'hook_relay', DB_PASSWORD: 'hook_relay',
     ...workerEnv,
   }, ready, line => {
+    if (line.includes('claim-experiment.policy=' + artifact.label)) verifiedPolicy = true;
     const match = ready.exec(line);
-    if (match) metricPrefixes.set(port, match[1].toLowerCase());
+    if (match && verifiedPolicy) metricPrefixes.set(port, match[1].toLowerCase());
   });
 }
 
@@ -417,6 +426,7 @@ async function runMultiBlock(artifact, { round, conditions }, workers, trials) {
       const app = startApp(artifact, `${workers}w-${round}`, port, schema);
       apps.push(app);
       await waitForApp(app, `worker on ${port}`, port);
+      assert.ok(metricPrefixes.has(port), 'Missing policy marker: build the JAR with demo/claim-policies.patch');
     };
     await start(ports[0]);
     await Promise.all(ports.slice(1).map(start));
@@ -533,7 +543,8 @@ try {
     const measured = [];
     try {
       for (const scheduled of trialSchedule) {
-        const order = scheduled.round % 2 === 1 ? artifacts : [...artifacts].reverse();
+        const first = (scheduled.round - 1) % artifacts.length;
+        const order = artifacts.slice(first).concat(artifacts.slice(0, first));
         const workerOrder = scheduled.round % 2 === 1 ? multiPlan.workerCounts : [...multiPlan.workerCounts].reverse();
         for (const workers of workerOrder) {
           for (const artifact of order) await runMultiBlock(artifact, scheduled, workers, measured);
