@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 // Local-only SQL microbenchmark. Start the named, isolated container separately.
-const container = process.env.CLAIM_BENCH_CONTAINER ?? 'hookrelay-claim-perf-20261212';
+const container = process.env.CLAIM_BENCH_CONTAINER ?? 'roundpost-claim-check';
 const mode = process.argv[2] ?? 'baseline';
 const dir = resolve('.tmp/claim-query');
 mkdirSync(dir, { recursive: true });
