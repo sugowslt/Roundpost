@@ -14,64 +14,46 @@
 
 > 로컬 PostgreSQL에서 워커 2개·4개, 총 8개 조건을 비교했습니다. 전달 4,800건이 모두 끝났고 워커 종료 후 복구도 4개 조합에서 확인했습니다. 느린 수신처의 영향은 줄었지만 선점 쿼리 수는 늘었습니다.
 
-## 한 건씩만 가져오면 충분할까?
-
-별도 실험에서 워커 4개로 A가 400ms 늦게 응답할 때 B의 접수부터 첫 수신까지 걸린 시간을 비교했습니다. B 200건의 p95는 일괄 선점 8.409초, 단건 선점 8.438초, 단건 순환 선점 1.308초였습니다. 한 건씩 가져와도 앞에 쌓인 A부터 처리하면 B가 기다렸습니다.
-
-두 수신처의 전송 600건당 선점 쿼리는 각각 39·619·620회였습니다. A가 즉시 응답할 때는 일괄 선점이 가장 빨랐습니다. [측정 조건과 PostgreSQL 실행계획](docs/claim-policy-comparison.md)에서 재현 방법을 확인할 수 있습니다. [CI](.github/workflows/ci.yml)에서는 시간 측정과 별개로 `node --test demo/recipient-isolation-results.test.mjs`로 집계와 실험 설정을 검증합니다.
-
-## 현재 상태
-
-전달 정책을 먼저 고정한 뒤 이벤트 접수, 비동기 전달, 관측 환경까지 연결했습니다.
-
-- HMAC-SHA256 서명과 검증
-- HTTP 상태별 재시도 판단과 지수 backoff
-- Webhook URL의 scheme·userinfo·사설 주소 검사
-- 구독별 endpoint와 이벤트 유형 등록
-- `Idempotency-Key` 기반 이벤트 중복 방지
-- 이벤트와 전달 작업의 트랜잭션 저장
-- Flyway 초기 schema
-- `FOR UPDATE SKIP LOCKED`와 lease token 기반 작업 선점
-- Worker 강제 종료 후 lease 만료 작업 재선점
-- 전송 직전 한 건 선점과 구독 순환 처리로 수신처 간 대기시간 격리
-- HMAC 서명 HTTP 전달과 시도 이력 저장
-- `Retry-After`와 지수 backoff를 반영한 재시도
-- `FAILED`·`DEAD_LETTER` 전달의 수동 재전송 API
-- 상태 필터와 cursor를 사용한 전달 목록·시도 이력 조회 API
-- Bearer 토큰과 `OPERATOR` 권한을 사용한 전달 운영 API 보호
-- 선점 가능·예약·처리·정체 작업 수와 선점 SQL 실행 시간 지표
-- 고정 지연 수신기를 사용한 작업 대기열 적체 관측
-- 전달 작업 선점 수와 결과별 처리 시간 지표
-- Prometheus 경보 규칙과 `promtool` 단위 테스트
-- k6로 고정 요청률 이벤트 접수 측정
-- k6 고정 건수와 로컬 수신기를 사용한 Worker HTTP 전달 처리량 측정
-- Worker 실행 분리와 1개·2개·4개 확장 처리량 비교
-- Docker Compose 기반 로컬 전달 시연과 Grafana 대시보드
-
-Worker 실행 경로와 실패 분류는 단위 테스트로 확인했습니다. Flyway schema, 트랜잭션 rollback, 작업 선점 SQL과 lease 재선점은 Testcontainers PostgreSQL에서 검증했습니다. 두 Worker를 함께 실행한 테스트에서는 첫 Worker가 전달 중인 작업을 두 번째 Worker가 다시 선점하지 않는 것도 확인했습니다. Compose에서는 HTTP 응답 대기 중 Worker를 `SIGKILL`로 종료하고, 재기동한 Worker가 lease 만료 후 같은 전달 ID를 복구하는 과정을 확인했습니다. WireMock에서는 실제 HTTP 본문과 HMAC 헤더, `Retry-After`, redirect 차단을 확인했습니다. Micrometer 지표는 결과별 기록과 Prometheus scrape 응답까지 검증했습니다.
-
-2026-09-15 로컬 Java 17과 Docker 29.7.2 환경에서 전체 테스트 64개가 통과했습니다. 실패 0개, 오류 0개, skipped 0개이며 PostgreSQL 17 Testcontainers 통합 테스트 21개와 WireMock HTTP 통합 테스트 3개가 포함됩니다. 인터넷 외부 주소로 요청을 보내지는 않았습니다.
-
-2026-12-10에는 느린 수신처 A의 작업이 정상 수신처 B의 전달을 지연시키는 문제를 검증했습니다. Worker는 전송 전에 한 건씩 선점하고 준비된 구독을 돌아가며 처리합니다. PostgreSQL 17.11과 단일 Worker로 A의 응답을 400ms 늦춰 변경 전후를 각 5회 비교했습니다. B의 접수→첫 HTTP 시도 대기시간 p95 중앙값이 5.84초에서 1.92초로 줄었고, 회차당 선점 조회는 2회에서 19회로 늘었습니다. 비교 실험의 전달 360건과 전체 테스트 71개가 모두 통과했습니다. [수신처 격리 재현 절차](docs/recipient-isolation.md)
-
 ## 동작 흐름
 
 ```mermaid
-flowchart LR
-    Publisher["이벤트 발행자"] -->|"POST /api/v1/events/{eventType}"| API["Event API"]
-    API -->|"이벤트와 전달 작업 저장"| DB[("PostgreSQL")]
-    DB -->|"SKIP LOCKED로 작업 선점"| Worker["Delivery Worker"]
-    Worker -->|"HMAC 서명 요청"| Target["Webhook 서버"]
-    Target -->|"2xx"| Success["전송 완료"]
-    Target -->|"408 · 429 · 5xx · timeout"| Retry["재시도 예약"]
-    Target -->|"그 외 4xx"| Failed["전송 실패"]
-    Retry --> DB
-    Retry -->|"최대 횟수 초과"| DeadLetter["Dead Letter"]
-    Failed --> Manual["수동 재전송"]
-    DeadLetter --> Manual
-    Manual --> DB
-    Worker --> Metrics["전달 지표와 감사 기록"]
+flowchart TD
+    Operator["운영자"] --> Sub["SubscriptionService · 수신 주소 검사"]
+    Sub --> Subs[("구독과 이벤트 유형")]
+    Sender["발신 서비스"] -->|이벤트와 멱등키| Controller["EventController"]
+    Controller --> Intake["EventIntakeService"]
+    Subs --> Intake
+    Intake -->|한 트랜잭션| Store[("PostgreSQL · 이벤트와 구독별 전송 작업")]
+    Store -->|"SKIP LOCKED · 한 건 선점"| Queue["DeliveryQueue"]
+    Queue --> Worker["WebhookDeliveryWorker"]
+    Worker --> HTTP["서명한 HTTP 요청"]
+    HTTP --> Receiver["수신처"]
+    Receiver -->|응답| Result["전송 결과 · 재시도 정책"]
+    HTTP -->|시간 초과| Result
+    Result -->|"선점 토큰 확인 후 기록"| Store
+    Worker --> Metrics["전송 지표 · Prometheus"]
+    Operator -->|실패 건 재전송| Store
 ```
+
+주문 완료 이벤트를 재고 시스템 A와 알림 서비스 B에 전달한다고 가정합니다. [접수 API](src/main/kotlin/com/sugowslt/roundpost/event/EventIntakeService.kt)는 한 번의 요청으로 두 작업을 만듭니다. `202 Accepted`는 접수 성공입니다. 수신처마다 처리 속도와 실패 여부가 다르므로 [워커](src/main/kotlin/com/sugowslt/roundpost/delivery/WebhookDeliveryWorker.kt)가 각각의 결과를 기록합니다.
+
+## 한 건씩만 가져오면 충분할까?
+
+한 워커가 여러 건을 미리 선점하면 A의 응답을 기다리는 동안 그 뒤의 B 작업을 다른 워커가 가져갈 수 없습니다. 선점량만 줄여도 A 작업이 시간순으로 앞에 몰려 있으면 B는 계속 기다립니다. [선점 쿼리](src/main/kotlin/com/sugowslt/roundpost/delivery/DeliveryQueue.kt)에서 전송 직전에 한 건을 가져오고 다음 구독부터 찾도록 바꿨습니다.
+
+로컬에서 워커 4개로 매회 A 80건과 B 40건을 넣었습니다. 각 조건을 5회 반복하고 B 200건의 접수 시각부터 수신기가 첫 HTTP 요청을 받은 시각까지의 p95를 구했습니다. 응답 시간은 제외했습니다.
+
+| 선점 방식 | A 즉시 응답 시 B p95 | A 400ms 지연 시 B p95 | 지연 조건의 선점 쿼리 |
+| --- | ---: | ---: | ---: |
+| 최대 20건 일괄 | 0.824초 | 8.409초 | 39회 |
+| 시간순 한 건 | 0.928초 | 8.438초 | 619회 |
+| 구독 순환 한 건 | 0.886초 | 1.308초 | 620회 |
+
+모든 조건에서 A 400건과 B 200건을 전송했습니다. A가 느릴 때 순환 방식은 시간순 단건보다 B의 대기를 7.130초 줄였지만 일괄 방식보다 조회가 늘었습니다. A가 즉시 응답하면 일괄 방식이 가장 빨랐습니다. [같은 빌드에서 세 방식을 비교한 실험](docs/claim-policy-comparison.md)과 [기존 버전과의 비교](docs/recipient-isolation.md)는 별도 측정입니다.
+
+## 워커가 결과를 기록하지 못하면
+
+수신처가 요청을 처리한 직후 워커가 종료되면 DB에는 성공 기록이 남지 않을 수 있습니다. 선점 기한이 끝나면 다른 워커가 같은 전달 ID로 다시 보냅니다. 이전 워커가 뒤늦게 응답을 받아도 현재 선점 토큰이 없으면 결과를 바꿀 수 없습니다. 수신처는 전달 ID로 중복을 구분해야 합니다.
 
 ### 느린 수신처와 정상 수신처
 
