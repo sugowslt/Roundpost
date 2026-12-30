@@ -2,17 +2,17 @@
 
 [![CI](https://github.com/sugowslt/Roundpost/actions/workflows/ci.yml/badge.svg)](https://github.com/sugowslt/Roundpost/actions/workflows/ci.yml)
 
-웹훅 접수와 전송을 분리하고, 느린 수신처나 워커 중단이 다른 전달까지 막지 않도록 설계한 Kotlin·Spring Boot 프로젝트입니다.
+Roundpost는 이벤트를 한 번 접수하면 구독한 수신처마다 웹훅을 보내는 Kotlin·Spring Boot 서비스입니다. 접수 API가 PostgreSQL에 전송 작업을 저장하고 워커는 전송 직전에 한 건씩 가져옵니다. 이때 구독을 번갈아 선택합니다.
 
 [동작 흐름](#동작-흐름) · [로컬 시연](#로컬-시연) · [API 예시](#api-예시) · [수신처 격리 실험](docs/recipient-isolation.md)
 
 | 상황 | Roundpost의 동작 |
 | --- | --- |
 | 같은 이벤트가 다시 들어옴 | `Idempotency-Key`를 확인하고 전달 작업을 중복 생성하지 않습니다. |
-| 수신처가 늦거나 일시적으로 실패함 | 준비된 구독을 순회하고, 재시도 가능한 실패는 다음 시도로 예약합니다. |
+| 수신처가 늦거나 일시적으로 실패함 | 전송할 작업이 있는 구독을 순환합니다. 일시적인 실패는 재시도 시각을 따로 지정합니다. |
 | 전송 중 워커가 종료됨 | 선점 기간이 지나면 다른 워커가 회수합니다. 같은 전달이 두 번 도착할 수 있어 수신처의 중복 처리가 필요합니다. |
 
-> 로컬 PostgreSQL에서 워커 2개·4개, 총 8개 조건을 비교했습니다. 전달 4,800건이 모두 끝났고 워커 종료 후 복구도 4개 조합에서 확인했습니다. 느린 수신처의 영향은 줄었지만 선점 쿼리 수는 늘었습니다.
+> [기존 버전과의 비교](docs/recipient-isolation.md)에서는 로컬 PostgreSQL과 워커 2개·4개로 총 8개 조건을 시험했습니다. 전송 4,800건이 모두 성공했습니다. 워커를 강제로 종료한 별도 복구 실험도 4개 조합에서 통과했습니다.
 
 ## 동작 흐름
 
@@ -41,7 +41,7 @@ flowchart TD
 
 한 워커가 여러 건을 미리 선점하면 A의 응답을 기다리는 동안 그 뒤의 B 작업을 다른 워커가 가져갈 수 없습니다. 선점량만 줄여도 A 작업이 시간순으로 앞에 몰려 있으면 B는 계속 기다립니다. [선점 쿼리](src/main/kotlin/com/sugowslt/roundpost/delivery/DeliveryQueue.kt)에서 전송 직전에 한 건을 가져오고 다음 구독부터 찾도록 바꿨습니다.
 
-로컬에서 워커 4개로 매회 A 80건과 B 40건을 넣었습니다. 각 조건을 5회 반복하고 B 200건의 접수 시각부터 수신기가 첫 HTTP 요청을 받은 시각까지의 p95를 구했습니다. 응답 시간은 제외했습니다.
+선점량과 순서의 영향을 구분하려고 [같은 빌드에서 세 방식](docs/claim-policy-comparison.md)을 비교했습니다. 로컬에서 워커 4개로 매회 A 80건과 B 40건을 넣고 각 조건을 5회 반복했습니다. B의 대기시간은 접수부터 수신기가 첫 HTTP 요청을 받을 때까지입니다. 응답 시간은 제외하고 조건별 200건을 합쳐 p95를 구했습니다.
 
 | 선점 방식 | A 즉시 응답 시 B p95 | A 400ms 지연 시 B p95 | 지연 조건의 선점 쿼리 |
 | --- | ---: | ---: | ---: |
@@ -49,15 +49,11 @@ flowchart TD
 | 시간순 한 건 | 0.928초 | 8.438초 | 619회 |
 | 구독 순환 한 건 | 0.886초 | 1.308초 | 620회 |
 
-모든 조건에서 A 400건과 B 200건을 전송했습니다. A가 느릴 때 순환 방식은 시간순 단건보다 B의 대기를 7.130초 줄였지만 일괄 방식보다 조회가 늘었습니다. A가 즉시 응답하면 일괄 방식이 가장 빨랐습니다. [같은 빌드에서 세 방식을 비교한 실험](docs/claim-policy-comparison.md)과 [기존 버전과의 비교](docs/recipient-isolation.md)는 별도 측정입니다.
+6개 조건에서 각각 A 400건과 B 200건, 총 3,600건을 모두 전송했습니다. A가 느릴 때 한 건씩만 가져와도 B는 여전히 기다렸습니다. 구독을 번갈아 선택하자 시간순 단건보다 B의 p95가 7.130초 줄었습니다. 이때 선점 쿼리는 619회에서 620회로 늘었습니다. 일괄 선점은 39회만 조회했고 A가 즉시 응답할 때 B의 p95도 가장 짧았습니다.
 
-## 워커가 결과를 기록하지 못하면
+### 워커가 한 개일 때
 
-수신처가 요청을 처리한 직후 워커가 종료되면 DB에는 성공 기록이 남지 않을 수 있습니다. 선점 기한이 끝나면 다른 워커가 같은 전달 ID로 다시 보냅니다. 이전 워커가 뒤늦게 응답을 받아도 현재 선점 토큰이 없으면 결과를 바꿀 수 없습니다. 수신처는 전달 ID로 중복을 구분해야 합니다.
-
-### 느린 수신처와 정상 수신처
-
-두 구독에 전달할 작업이 준비된 경우, 단일 Worker는 전송 직전에 한 건을 선점하고 구독을 번갈아 처리합니다.
+워커가 하나라면 A의 응답을 기다리는 동안 B에 보낼 수 없습니다. 아래는 두 구독에 보낼 작업이 있을 때 한 워커가 번갈아 전송하는 순서입니다.
 
 ```mermaid
 sequenceDiagram
@@ -77,19 +73,22 @@ sequenceDiagram
     Worker->>Queue: B의 시도 결과 기록
 ```
 
-## 설계 기준
+## 워커가 결과를 기록하지 못하면
 
-- 이벤트 접수는 빠르게 `202 Accepted`로 끝내고 전달은 Worker가 처리합니다.
-- 같은 `Idempotency-Key`로 들어온 이벤트는 한 번만 저장합니다.
-- Worker는 lease와 `FOR UPDATE SKIP LOCKED`를 사용해 전달 작업을 나눠 처리합니다.
+Roundpost는 누락을 피하기 위해 같은 전달 ID로 웹훅을 다시 보낼 수 있습니다(at-least-once). 수신처가 요청을 처리한 직후 워커가 종료되면 DB에는 성공 기록이 남지 않을 수 있습니다. 선점 기한이 끝나면 다른 워커가 전송을 이어받습니다. 이전 워커는 현재 선점 토큰이 없어 결과를 바꿀 수 없습니다. 수신처는 전달 ID로 중복을 구분해야 합니다.
+
+## 재시도와 운영 권한
+
+- 워커는 `FOR UPDATE SKIP LOCKED`로 작업을 선점합니다. 선점 기한(lease)이 지나면 다른 워커가 작업을 회수할 수 있습니다.
+
 - timeout, `408`, `429`, `5xx`는 재시도하고 나머지 `4xx`는 영구 실패로 분류합니다.
 - 최대 시도 횟수를 넘긴 작업은 Dead Letter 상태로 옮깁니다.
 - `FAILED`와 `DEAD_LETTER`만 수동 재전송할 수 있습니다. 기존 전달 ID·시도 횟수·이력은 유지하고 대기열에 다시 넣습니다.
 - 전달 목록·상세 조회와 수동 재전송은 32자 이상의 운영자 Bearer 토큰이 있어야 요청할 수 있습니다.
 - 조회 응답에는 payload, endpoint URL, 서명 비밀값을 포함하지 않습니다.
-- 전달 보장은 at-least-once입니다. 외부 서버가 요청을 처리한 직후 Worker가 종료되면 같은 전달 ID가 다시 전송될 수 있습니다.
-- Webhook 요청은 HMAC-SHA256으로 서명합니다.
-- 사용자가 등록한 URL을 서버가 호출하므로 SSRF 방어를 별도 경계로 둡니다.
+
+- 웹훅 요청은 HMAC-SHA256으로 서명합니다.
+- SSRF를 막기 위해 기본 설정에서는 HTTPS와 공개 주소만 웹훅 수신처로 허용합니다.
 
 ## 기술 구성
 
@@ -104,11 +103,11 @@ sequenceDiagram
 - WireMock
 - k6
 
-Redis와 Kafka는 첫 구현에 넣지 않습니다. PostgreSQL만으로 작업 선점·재시도·복구 계약을 검증한 뒤 병목이 확인될 때 도입 여부를 판단합니다.
+작업 선점·재시도·복구에 PostgreSQL을 사용합니다. Redis나 Kafka는 사용하지 않습니다.
 
 ## 운영 지표
 
-- `roundpost.delivery.claimed`: Worker가 선점한 전달 작업 수
+- `roundpost.delivery.claimed`: 워커가 선점한 전달 작업 수
 - `roundpost.delivery.claim`: 선점 SQL 실행 횟수와 소요 시간
 - `roundpost.delivery.queue.depth`: 마지막으로 조회에 성공한 대기열의 상태별 작업 수
 - `roundpost.delivery.queue.snapshot.last.success.timestamp`: 마지막으로 유효한 작업 수를 조회한 시각(Unix 초)
@@ -129,7 +128,7 @@ max by (state) (
 )
 ```
 
-Worker가 전달 요청을 처리하는 동안 Gauge 갱신이 밀리지 않도록 Spring 스케줄러 pool은 2개 스레드를 사용합니다. Prometheus에는 전체 애플리케이션 대상 중단, lease 없는 처리 작업, 선점 쿼리 실패를 감지하는 경보 규칙을 등록했습니다. 로컬 Compose에는 Alertmanager를 연결하지 않아 경보 상태만 확인할 수 있고 외부 알림은 전송하지 않습니다.
+워커가 전달 요청을 처리하는 동안 Gauge 갱신이 밀리지 않도록 Spring 스케줄러에 스레드 2개를 할당했습니다. Prometheus에는 전체 애플리케이션 대상 중단, lease 없는 처리 작업, 선점 쿼리 실패를 감지하는 경보 규칙을 등록했습니다. 로컬 Compose에는 Alertmanager를 연결하지 않아 경보 상태만 확인할 수 있고 외부 알림은 전송하지 않습니다.
 
 여러 애플리케이션 인스턴스가 같은 DB를 보면 각 인스턴스가 전역 작업 수를 동일하게 노출할 수 있습니다. Grafana의 작업 대기열 그래프는 인스턴스별 값을 더하지 않고 상태별 최댓값을 사용합니다. 처리 결과는 `succeeded`, `retry_scheduled`, `failed`, `dead_letter`, `lease_lost`, `processing_error`로 구분하며 전달 ID, 구독 ID, endpoint URL처럼 계속 늘어날 수 있는 값은 태그에서 제외했습니다.
 
@@ -143,7 +142,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 .\demo\run-demo.ps1
 ```
 
-스크립트는 애플리케이션·PostgreSQL·Webhook 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/d/roundpost-overview](http://127.0.0.1:3000/d/roundpost-overview)에서 볼 수 있습니다.
+스크립트는 애플리케이션·PostgreSQL·웹훅 수신기·Prometheus·Grafana를 기동하고 구독 등록부터 실제 전달 성공까지 확인합니다. 완료 후 Grafana는 [http://127.0.0.1:3000/d/roundpost-overview](http://127.0.0.1:3000/d/roundpost-overview)에서 볼 수 있습니다.
 
 실패한 전달의 수동 재전송은 별도 스크립트로 확인합니다. 첫 요청을 `400`으로 실패시킨 뒤 재전송 API를 호출하고, 두 번째 요청이 `204`로 끝나는지와 시도 이력 `FAILED,SUCCEEDED`를 검사합니다.
 
@@ -153,7 +152,7 @@ Docker Desktop을 실행한 뒤 PowerShell에서 아래 명령을 사용합니�
 
 스크립트의 기본 운영자 토큰은 Compose 전용 공개 시연값입니다. 다른 값을 시험하려면 Compose의 `ROUNDPOST_OPERATOR_TOKEN`과 스크립트의 `-OperatorToken` 인자를 같은 32자 이상 값으로 바꿉니다.
 
-Worker 강제 종료 후 복구는 아래 스크립트로 확인합니다. 첫 요청을 수신기가 보류한 상태에서 애플리케이션만 `SIGKILL`로 종료하고, 재기동한 Worker가 lease 만료 후 같은 전달 ID를 다시 보내는지 검사합니다.
+워커 강제 종료 후 복구는 아래 스크립트로 확인합니다. 첫 요청을 수신기가 보류한 상태에서 애플리케이션만 `SIGKILL`로 종료하고, 재기동한 워커가 lease 만료 후 같은 전달 ID를 다시 보내는지 검사합니다.
 
 ```powershell
 .\demo\run-crash-recovery-demo.ps1
@@ -165,13 +164,13 @@ Worker 강제 종료 후 복구는 아래 스크립트로 확인합니다. 첫 �
 .\demo\run-backlog-observability-demo.ps1
 ```
 
-Worker HTTP 전달 처리량은 Worker 실행 주기를 1시간으로 늘린 상태에서 고유 이벤트 500건을 적재한 뒤 기본 batch와 실행 주기로 다시 시작해 3회 측정합니다. 매회 이벤트·전달·시도 이력·수신 요청이 모두 500건인지 확인합니다.
+워커의 HTTP 전송 처리량은 실행 주기를 1시간으로 늘린 상태에서 고유 이벤트 500건을 적재한 뒤 기본 배치 크기와 실행 주기로 다시 시작해 3회 측정합니다. 매회 이벤트·전달·시도 이력·수신 요청이 모두 500건인지 확인합니다.
 
 ```powershell
 .\demo\run-worker-throughput-demo.ps1
 ```
 
-Worker 수에 따른 확장은 대기열 500건·1,000건과 Worker 1개·2개·4개 조합을 각각 3회 측정합니다. API 애플리케이션의 Worker를 끄고 Compose profile의 Worker만 확장해 모든 인스턴스가 같은 PostgreSQL 작업 큐를 처리하도록 고정합니다.
+워커 수에 따른 확장은 대기열 500건·1,000건과 워커 1개·2개·4개 조합을 각각 3회 측정합니다. API 애플리케이션의 워커를 끄고 Compose 프로필의 워커만 확장해 모든 인스턴스가 같은 PostgreSQL 작업 큐를 처리하도록 고정합니다.
 
 ```powershell
 .\demo\run-worker-scaling-demo.ps1
@@ -181,11 +180,11 @@ Worker 수에 따른 확장은 대기열 500건·1,000건과 Worker 1개·2개·
 docker compose down
 ```
 
-로컬 시연 환경에서만 HTTP와 사설 Webhook 대상을 명시적으로 허용합니다. 기본 애플리케이션 설정은 HTTPS와 공개 주소만 허용합니다. 세부 실행 방법과 데이터 초기화는 [Docker Compose 로컬 시연](docs/demo.md)에 정리했습니다.
+로컬 시연 환경에서만 HTTP와 사설 웹훅 대상을 명시적으로 허용합니다. 기본 애플리케이션 설정은 HTTPS와 공개 주소만 허용합니다. 세부 실행 방법과 데이터 초기화는 [Docker Compose 로컬 시연](docs/demo.md)에 정리했습니다.
 
 ## API 예시
 
-구독을 등록하면 Webhook 요청 검증에 사용할 서명 비밀값이 응답에 포함됩니다.
+구독을 등록하면 웹훅 요청 검증에 사용할 서명 비밀값이 응답에 포함됩니다.
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/subscriptions \
@@ -218,7 +217,7 @@ curl http://localhost:8080/api/v1/deliveries/{deliveryId} \
   -H "Authorization: Bearer $ROUNDPOST_OPERATOR_TOKEN"
 ```
 
-실패가 확정된 전달은 전달 ID로 다시 요청할 수 있습니다. 접수된 작업은 `202 Accepted`와 `PENDING` 상태를 반환하고 Worker가 비동기로 처리합니다. 이미 대기·처리 중이거나 성공한 전달은 `409 Conflict`, 없는 전달은 `404 Not Found`로 응답합니다.
+실패가 확정된 전달은 전달 ID로 다시 요청할 수 있습니다. 접수된 작업은 `202 Accepted`와 `PENDING` 상태를 반환하고 워커가 비동기로 처리합니다. 이미 대기·처리 중이거나 성공한 전달은 `409 Conflict`, 없는 전달은 `404 Not Found`로 응답합니다.
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/deliveries/{deliveryId}/redeliveries \
@@ -229,30 +228,16 @@ curl -X POST http://localhost:8080/api/v1/deliveries/{deliveryId}/redeliveries \
 
 ## 검증 현황
 
-- [x] 같은 멱등키를 두 번 보내도 전달 작업이 중복 생성되지 않는가
-- [x] Worker 두 개가 같은 작업을 동시에 처리하지 않는가
-- [x] timeout과 재시도 가능한 HTTP 상태를 정책대로 분류하는가
-- [x] 실제 Worker 프로세스를 종료해도 lease 만료 후 작업을 복구하는가
-- [x] payload가 바뀌면 HMAC 검증이 실패하는가
-- [x] localhost와 사설 주소가 Webhook 대상으로 등록되지 않는가
-- [x] 최대 시도 횟수를 넘긴 작업이 Dead Letter 상태로 이동하는가
-- [x] 실패한 전달만 수동 재전송되고 동시 요청은 한 건만 접수되는가
-- [x] 운영자 토큰이 없거나 일치하지 않으면 수동 재전송이 거부되는가
-- [x] 운영자만 전달 목록과 시도 이력을 중복 없이 페이지 조회할 수 있는가
-- [x] 전달 조회 응답에서 payload와 endpoint·서명 비밀값을 제외했는가
-- [x] 작업 대기열 상태와 선점 SQL 실행 시간이 Prometheus에 노출되는가
-- [x] Worker 처리 중에도 작업 대기열 Gauge가 독립적으로 갱신되는가
-- [x] Prometheus 경보가 정상·대상 중단·정체·선점 실패 조건을 구분하는가
-- [x] 기본 Worker 설정에서 실제 HTTP 전달 처리량을 반복 측정했는가
-- [x] 대기열 크기와 Worker 수를 바꿔 처리량과 선점 시간을 비교했는가
+[테스트 실행 기록](docs/test-execution-log.md) · [수신처 격리 실험](docs/recipient-isolation.md) · [선점 방식 비교](docs/claim-policy-comparison.md)
 
-2026-09-12 로컬 환경에서 이벤트 접수 경로에 초당 50건을 60초 동안 보냈습니다. 측정 요청 3,001건의 p50은 13.77ms, p95는 28.20ms, p99는 49.73ms였으며 오류와 dropped iteration은 없었습니다. 이벤트마다 전달 작업 1건을 저장했고 DB 건수도 요청 수와 일치했습니다. Worker HTTP 전달은 이번 측정에서 제외했습니다.
+아래는 로컬에서 접수 API와 워커 전송을 따로 측정한 결과입니다. 운영 용량이나 경보 임계값을 산정한 실험은 아닙니다.
 
-2026-09-13에는 응답을 250ms 늦춘 로컬 수신기로 전달 작업 100건을 처리했습니다. 1.86초 동안 접수한 작업이 34.08초 안에 모두 끝났고 PostgreSQL과 Prometheus에서 `claimable` 최대 80건을 함께 확인했습니다. 이 값은 단일 Worker와 로컬 고정 지연 조건의 관측 결과이며 운영 처리량이나 경보 임계값으로 사용하지 않습니다.
-
-2026-09-15에는 응답 지연이 없는 로컬 수신기로 전달 작업 500건을 3회 처리했습니다. 첫 시도 시작부터 마지막 시도 완료까지 평균 28.026초였고 처리량은 평균 17.84건/초, 범위는 17.79~17.88건/초였습니다. 매회 이벤트·전달·시도 이력·수신 요청이 각각 500건으로 일치했고 실패는 없었습니다. 단일 Worker와 기본 batch 20건·fixed delay 1초 조건의 로컬 기준값이며 최대 처리량이나 운영 용량을 뜻하지 않습니다.
-
-같은 날 대기열 500건과 1,000건에서 Worker 1개·2개·4개를 각각 3회 비교했습니다. Worker 4개의 평균 처리량은 500건에서 60.95건/초, 1,000건에서 65.12건/초로 Worker 1개 대비 각각 3.46배와 3.73배였습니다. 현재 범위에서는 선점 실패나 중복 처리가 없었지만, 로컬 성공 응답 조건의 결과이므로 PostgreSQL의 운영 한계를 뜻하지 않습니다.
+| 날짜 및 실험 | 조건 | 결과 |
+| --- | --- | --- |
+| 2026-09-12 [이벤트 접수](docs/load-test.md) | 초당 50건, 60초, 워커 HTTP 전송 제외 | 3,001건 접수, 이벤트마다 전달 작업 1건을 저장해 DB 건수 일치. p50 13.77ms, p95 28.20ms, p99 49.73ms. 오류와 dropped iteration 없음 |
+| 2026-09-13 [대기열 적체](docs/backlog-observability.md) | 워커 1개, 수신 응답을 250ms 지연 | 100건을 1.86초 동안 접수해 34.08초 안에 완료. PostgreSQL과 Prometheus의 `claimable` 최댓값 모두 80건 |
+| 2026-09-15 [전송 처리량](docs/worker-throughput.md) | 워커 1개, 지연 없는 수신기, 500건씩 3회, 배치 20건, 실행 간격 1초 | 첫 시도 시작부터 마지막 시도 완료까지 평균 28.026초. 평균 17.84건/초, 범위 17.79~17.88건/초. 매회 이벤트·전달·시도·수신 각 500건, 실패 없음 |
+| 2026-09-15 [워커 확장](docs/worker-scaling.md) | 대기열 500건과 1,000건, 워커 1개·2개·4개, 조건별 3회 | 워커 4개에서 각각 평균 60.95건/초와 65.12건/초. 1개 대비 3.46배와 3.73배. 선점 실패와 중복 처리 없음 |
 
 ## 문서
 
@@ -262,11 +247,6 @@ curl -X POST http://localhost:8080/api/v1/deliveries/{deliveryId}/redeliveries \
 - [전달 조회와 재전송](docs/delivery-operations.md)
 - [구현 순서와 완료 기준](docs/roadmap.md)
 - [테스트 실행 기록](docs/test-execution-log.md)
-- [이벤트 접수 부하 측정](docs/load-test.md)
-- [Worker HTTP 전달 처리량 측정](docs/worker-throughput.md)
-- [다중 Worker 확장 측정](docs/worker-scaling.md)
-- [느린 수신처의 영향 측정](docs/recipient-isolation.md)
-- [작업 대기열 적체 관측](docs/backlog-observability.md)
 - [Docker Compose 로컬 시연](docs/demo.md)
 
 ## 참고 기준
