@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 454 298" width="454" height="298" role="img" aria-labelledby="title desc">
+  <title id="title">정상 수신처 B의 대기시간</title>
+  <desc id="desc">같은 빌드 · 워커 4개 · A 응답 400ms 지연. 일괄 선점 8.409초, 시간순 단건 8.438초, 단건 순환 1.308초</desc>
+  <g font-family="system-ui, -apple-system, Segoe UI, Malgun Gothic, sans-serif">
+    <rect width="454" height="298" rx="14" fill="#F3F4FF"/>
+    <rect x="28" y="27" width="10" height="10" rx="2" fill="#6366F1"/>
+    <text x="48" y="38" font-size="16" font-weight="700" fill="#4338CA" text-anchor="start">DELIVERY  /  p95</text>
+    <text x="26" y="83" font-size="26" font-weight="700" fill="#101828" text-anchor="start">정상 수신처 B의 대기시간</text>
+    <text x="27" y="123" font-size="17" font-weight="500" fill="#344357" text-anchor="start">같은 빌드 · 워커 4개 · A 응답 400ms 지연</text>
+    <path d="M26 150H428" stroke="#DFE3FF" stroke-width="2"/>
+    <g transform="translate(-446 144)">
+      <text x="474" y="46" font-size="16" font-weight="600" fill="#27354D" text-anchor="start">일괄 선점</text>
+      <rect x="567" y="34" width="210" height="12" rx="4" fill="#DFE3FF"/>
+      <rect x="567" y="34" width="196.21" height="12" rx="4" fill="#7D87AD"/>
+      <text x="872" y="46" font-size="18" font-weight="700" fill="#4338CA" text-anchor="end">8.409초</text>
+      <text x="474" y="86" font-size="16" font-weight="600" fill="#27354D" text-anchor="start">시간순 단건</text>
+      <rect x="567" y="74" width="210" height="12" rx="4" fill="#DFE3FF"/>
+      <rect x="567" y="74" width="196.89" height="12" rx="4" fill="#7D87AD"/>
+      <text x="872" y="86" font-size="18" font-weight="700" fill="#4338CA" text-anchor="end">8.438초</text>
+      <text x="474" y="126" font-size="16" font-weight="600" fill="#27354D" text-anchor="start">단건 순환</text>
+      <rect x="567" y="114" width="210" height="12" rx="4" fill="#DFE3FF"/>
+      <rect x="567" y="114" width="30.52" height="12" rx="4" fill="#6366F1"/>
+      <text x="872" y="126" font-size="18" font-weight="700" fill="#4338CA" text-anchor="end">1.308초</text>
+    </g>
+  </g>
+</svg>
